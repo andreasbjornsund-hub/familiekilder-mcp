@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +12,7 @@ from pathlib import Path
 from familiekilder.core import FamiliekilderError
 from familiekilder.live_config import Config
 from familiekilder.private_state import atomic_write_private_json
-from familiekilder.source_server import ReadOnlyRuntime, build_server
+from familiekilder.source_server import ReadOnlyRuntime, build_server, process_is_gone
 from familiekilder.sources import REGISTRY
 
 
@@ -114,6 +117,84 @@ class ReadOnlyContractTests(unittest.TestCase):
             if "source_content_untrusted" in path.read_text(encoding="utf-8")
         ]
         self.assertEqual(offenders, [])
+
+    def test_runtime_accepts_dedicated_temp_root(self) -> None:
+        item = {
+            "source": "vigilo",
+            "source_id": "msg:1",
+            "title": "Oppdiktet melding",
+            "body": "Tekst med vedlegg.",
+            "reference": {"kind": "message", "id": "1"},
+            "attachments": [{"attachment_id": "att-1", "name": "notat.txt", "mime_type": "text/plain"}],
+        }
+
+        def downloader(_root, _source, _reference, _attachment_id, directory, **_kwargs):
+            target = Path(directory) / "notat.txt"
+            target.write_text("Vedleggstekst", encoding="utf-8")
+            return target, "text/plain"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "profile"
+            custom_temp = Path(directory) / ".private" / "custom-tmp"
+            cache_root = Path(directory) / "custom-cache"
+            cache_root.mkdir()
+            config = Config(root, {"vigilo": frozenset()})
+            runtime = ReadOnlyRuntime(
+                config,
+                reader=lambda *_: ([dict(item)], True),
+                getter=lambda *_: dict(item),
+                downloader=downloader,
+                cache_root=cache_root,
+                temp_root=custom_temp,
+            )
+            try:
+                self.assertEqual(runtime.temp, custom_temp)
+                self.assertTrue(custom_temp.is_dir())
+                self.assertFalse((config.private / "mcp-tmp").exists())
+                result = runtime.read_attachment("vigilo", item["reference"], "att-1")
+                payload = json.loads(result.content[0].text)
+                self.assertEqual(payload["pages"][0]["text"], "Vedleggstekst")
+                self.assertFalse((config.private / "mcp-tmp").exists())
+            finally:
+                runtime.close()
+
+    def test_process_probe_tells_running_from_finished_without_signalling(self) -> None:
+        # On Windows `os.kill(pid, 0)` is a Ctrl-C to the console, not a probe.
+        self.assertFalse(process_is_gone(os.getpid()))
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        try:
+            finished.wait(timeout=30)
+            self.assertTrue(process_is_gone(finished.pid))
+        finally:
+            if finished.poll() is None:
+                finished.kill()
+        self.assertFalse(process_is_gone(os.getpid()))
+
+    def test_cleanup_keeps_a_running_owners_directory_and_removes_a_finished_owners(self) -> None:
+        finished = subprocess.Popen([sys.executable, "-c", "pass"])
+        finished.wait(timeout=30)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "profile"
+            cache_root = Path(directory) / "cache"
+            cache_root.mkdir()
+            runtime = ReadOnlyRuntime(
+                Config(root, {"vigilo": frozenset()}),
+                reader=lambda *_: ([], True),
+                getter=lambda *_: {},
+                cache_root=cache_root,
+            )
+            try:
+                mine = runtime.temp / f"attachment-{os.getpid()}-abc"
+                theirs = runtime.temp / f"attachment-{finished.pid}-abc"
+                unnamed = runtime.temp / "attachment"
+                for path in (mine, theirs, unnamed):
+                    path.mkdir()
+                runtime.cleanup()
+                self.assertTrue(mine.is_dir())
+                self.assertFalse(theirs.exists())
+                self.assertTrue(unnamed.is_dir())
+            finally:
+                runtime.close()
 
 
 if __name__ == "__main__":

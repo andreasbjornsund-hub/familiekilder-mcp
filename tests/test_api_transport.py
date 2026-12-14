@@ -543,6 +543,80 @@ class SharedDownloadTests(unittest.TestCase):
                     self.assertFalse(target.exists())
                 response.close.assert_called_once()
 
+    def test_count_downloaded_bytes_counts_normal_oversize_incomplete_and_ist(self):
+        import http.client
+        import io
+        from familiekilder import ist_home
+        from familiekilder.api_transport import count_downloaded_bytes, save_download_response
+
+        with tempfile.TemporaryDirectory() as temporary:
+            # Normal download + nested observers
+            outer: list[int] = []
+            inner: list[int] = []
+            response = Mock(headers={})
+            response.read.side_effect = io.BytesIO(b"hello world").read
+            target = Path(temporary) / ".private" / "ok.bin"
+            with count_downloaded_bytes(outer.append), count_downloaded_bytes(inner.append):
+                result = save_download_response(response, target, max_bytes=100)
+            self.assertEqual(result.byte_size, 11)
+            self.assertEqual(sum(outer), 11)
+            self.assertEqual(sum(inner), 11)
+
+            # Oversize download: counted before size check rejects and deletes temporary file
+            oversize_counts: list[int] = []
+            consumed: list[int] = []
+            response2 = Mock(headers={})
+            response2.read.side_effect = io.BytesIO(b"abcdef").read
+            target2 = Path(temporary) / ".private" / "too-big.bin"
+            with count_downloaded_bytes(oversize_counts.append):
+                with self.assertRaises(ApiTransportError):
+                    save_download_response(
+                        response2, target2, max_bytes=4, consume=consumed.append
+                    )
+            self.assertEqual(sum(oversize_counts), 5)
+            self.assertEqual(consumed, [])
+            self.assertFalse(target2.exists())
+
+            # IncompleteRead: partial bytes are counted even when read aborts mid-stream
+            incomplete_counts: list[int] = []
+            reads = iter([b"1234", http.client.IncompleteRead(b"567", expected=10)])
+
+            def fake_read(_size):
+                item = next(reads)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            response3 = Mock(headers={})
+            response3.read.side_effect = fake_read
+            target3 = Path(temporary) / ".private" / "aborted.bin"
+            with count_downloaded_bytes(incomplete_counts.append):
+                with self.assertRaises(ApiTransportError):
+                    save_download_response(response3, target3, max_bytes=100)
+            self.assertEqual(sum(incomplete_counts), 7)
+            self.assertFalse(target3.exists())
+
+            # IST download goes through save_download_response and is counted
+            ist_counts: list[int] = []
+            connection = Mock()
+            ist_response = Mock(status=200, headers={"Content-Type": "application/pdf"})
+            ist_response.read.side_effect = io.BytesIO(b"%PDF-1.4\nbody").read
+            target4 = Path(temporary) / ".private" / "ist.pdf"
+            with patch.object(
+                ist_home, "_open_pinned_https", return_value=(connection, ist_response)
+            ):
+                with count_downloaded_bytes(ist_counts.append):
+                    ist_home.download("https://example.test/file.pdf", target4)
+            self.assertEqual(sum(ist_counts), 13)
+            self.assertTrue(target4.exists())
+            connection.close.assert_called_once()
+
+            # Outside context, counter is no longer active
+            response5 = Mock(headers={})
+            response5.read.side_effect = io.BytesIO(b"outside").read
+            save_download_response(response5, Path(temporary) / ".private" / "after.bin", max_bytes=50)
+            self.assertEqual(sum(outer), 11)
+
 
 if __name__ == "__main__":
     unittest.main()

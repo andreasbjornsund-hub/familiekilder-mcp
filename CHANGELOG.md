@@ -14,6 +14,7 @@
 - Ny side med [prompter som virker](docs/oppskrifter.md).
 - Offentlig CI (`Kontroller pakken`) kjører på både Linux og Windows, og tekstfiler leses/skrives alltid med eksplisitt UTF-8-tegnsett.
 - Internt: støtte for eksterne tjenester via `sources.register` ([tjenester utenfor pakken](docs/adding-a-service.md#tjenester-utenfor-pakken-internt-api)).
+- Windows: opprydding av midlertidige vedleggsmapper sender ikke lenger et avbruddssignal (Ctrl-C) til serveren etter at et vedlegg er lest.
 
 ## 1.0.0rc3
 

@@ -49,6 +49,49 @@ ListTimestamp = Annotated[
     ),
 ]
 _SOURCE_SNAPSHOT = object()
+_WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_WINDOWS_ERROR_INVALID_PARAMETER = 87
+_WINDOWS_STILL_ACTIVE = 259
+
+
+def process_is_gone(pid):
+    """True only when no process has this id.
+
+    ``os.kill(pid, 0)`` is the POSIX liveness probe. On Windows signal 0 is
+    ``CTRL_C_EVENT``, so the same call interrupts the console's processes
+    instead of probing; there the process is opened and asked for its state.
+    """
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
+    if not 0 < pid < 2**32:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(_WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # Access denied means the process exists; only an unknown id means gone.
+        return ctypes.get_last_error() == _WINDOWS_ERROR_INVALID_PARAMETER
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value != _WINDOWS_STILL_ACTIVE
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def list_timestamp(value, field):
@@ -122,7 +165,7 @@ class Runtime:
         self._config = value
 
     def __init__(self, config, *, reader=None, getter=None, downloader=None, cache_root=None,
-                 notification_reader=None, pdf_windows=None, attachment_flow=None):
+                 temp_root=None, notification_reader=None, pdf_windows=None, attachment_flow=None):
         if attachment_flow is None:
             attachment_flow = self.attachment_flow_default()
         if type(attachment_flow) is not bool:
@@ -157,7 +200,9 @@ class Runtime:
         self.lock = threading.RLock()
         self._sync_snapshot = None
         self.initialize_extensions()
-        self.temp = config.private / "mcp-tmp"
+        # Callers passing `temp_root` must provide a dedicated subdirectory:
+        # `cleanup()` removes stale or abandoned subdirectories inside `self.temp`.
+        self.temp = Path(temp_root) if temp_root is not None else config.private / "mcp-tmp"
         ensure_private_directory(self.temp)
         self.cleanup()
         self._stopping = threading.Event()
@@ -225,11 +270,8 @@ class Runtime:
             if p.is_dir() and not p.is_symlink():
                 abandoned = False
                 try:
-                    pid = int(p.name.split("-")[1])
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    abandoned = True
-                except (ValueError, IndexError, PermissionError):
+                    abandoned = process_is_gone(int(p.name.split("-")[1]))
+                except (ValueError, IndexError):
                     pass
                 if abandoned or time.time() - p.stat().st_mtime > 86400:
                     shutil.rmtree(p, ignore_errors=True)

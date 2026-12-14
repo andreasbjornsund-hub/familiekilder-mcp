@@ -35,6 +35,28 @@ DEFAULT_MAX_JSON_BYTES = 1024 * 1024
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 MAX_RETRY_AFTER_SECONDS = 366 * 24 * 60 * 60
 _COMPLETED_CALL = ContextVar('familiekilder_completed_api_call', default=None)
+_DOWNLOAD_BYTE_COUNTER = ContextVar('familiekilder_download_byte_counter', default=None)
+
+
+@contextmanager
+def count_downloaded_bytes(observer):
+    """Observe bytes read by `save_download_response` within this context.
+
+    Called immediately after each read (before size checks and `consume`),
+    including `IncompleteRead.partial`. Nested scopes notify both observers.
+    """
+    previous = _DOWNLOAD_BYTE_COUNTER.get()
+    if previous is None:
+        callback = observer
+    else:
+        def callback(count: int) -> None:
+            observer(count)
+            previous(count)
+    token = _DOWNLOAD_BYTE_COUNTER.set(callback)
+    try:
+        yield
+    finally:
+        _DOWNLOAD_BYTE_COUNTER.reset(token)
 
 
 @contextmanager
@@ -737,7 +759,18 @@ def save_download_response(response, target, *, max_bytes, allowed_content_types
             ) as temporary:
                 temporary_path = Path(temporary.name)
                 temporary_path.chmod(0o600)
-                while chunk := response.read(min(1024 * 1024, limit + 1 - total)):
+                counter = _DOWNLOAD_BYTE_COUNTER.get()
+                while True:
+                    try:
+                        chunk = response.read(min(1024 * 1024, limit + 1 - total))
+                    except http.client.IncompleteRead as exc:
+                        if counter is not None and exc.partial:
+                            counter(len(exc.partial))
+                        raise
+                    if not chunk:
+                        break
+                    if counter is not None:
+                        counter(len(chunk))
                     total += len(chunk)
                     if total > limit:
                         raise ApiTransportError("Vedlegget overskred nedlastingsgrensen")
