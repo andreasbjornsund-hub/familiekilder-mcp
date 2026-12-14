@@ -52,18 +52,35 @@ MAX_DIARY_DETAILS = 200
 COUNTS_CHUNK_DAYS = 31
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 MAX_RUN_DOWNLOAD_BYTES = 100 * 1024 * 1024
-# Diary photos are signed CloudFront links. The app fetches them without its
-# bearer token; only the guardian API host gets the token.
+# Diary photos and announcement attachments are signed CloudFront links. The app
+# fetches them without its bearer token; only the guardian API host gets tokens
+# on read calls.
 MEDIA_HOST = "scdn.barnehage.visma.no"
+# Explicit path allowlist for attachment downloads on API_HOST. No attachment
+# path on API_HOST has been observed, so the list is empty and API_HOST is
+# refused for downloads.
+API_ATTACHMENT_PATHS: tuple[re.Pattern[str], ...] = ()
 LOCAL_ZONE = ZoneInfo("Europe/Oslo")
 
 _ID = r"[A-Za-z0-9._~-]{1,256}"
+_ANNOUNCEMENT_DETAIL_ROUTE = re.compile(rf"vfk/v1/children/{_ID}/announcements/{_ID}")
+# Reserved route names that must never be accepted as an announcement ID.
+_RESERVED_ANNOUNCEMENT_IDS = frozenset({"search", "unread-count", "seen", "badges"})
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{n}" for n in range(1, 10)}
+    | {f"LPT{n}" for n in range(1, 10)}
+)
+_UNSAFE_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"|?*]+')
+_SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,15}\Z")
+_MAX_ATTACHMENT_FILENAME_BYTES = 120
 # (method, path pattern, allowed query keys). Nothing else reaches the network.
 READ_ROUTES: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = tuple(
     (method, re.compile(pattern), frozenset(query))
     for method, pattern, query in (
         ("GET", r"v1/children", ()),
         ("POST", rf"vfk/v1/children/{_ID}/announcements/search", ()),
+        ("GET", rf"vfk/v1/children/{_ID}/announcements/{_ID}", ()),
         ("POST", rf"vfk/v1/children/{_ID}/diary-posts/search", ()),
         ("GET", rf"vfk/v1/children/{_ID}/diary-posts/{_ID}", ()),
         ("GET", rf"vfk/v1/children/{_ID}/messages", ("Count", "FromMessageId")),
@@ -94,12 +111,23 @@ def _identifier(value: Any) -> str | None:
 def guard_route(method: str, path: str, query: Mapping[str, str] | None = None) -> str:
     """Return the path when it is one of the listed reads, else refuse."""
 
+    if not isinstance(path, str):
+        raise SourceUnavailable("Flyt-klienten nektet et kall som ikke er en lesing")
     segments = path.split("/")
     if (
-        not isinstance(path, str)
-        or path.startswith("/")
+        path.startswith("/")
         or any(segment in {"", ".", ".."} for segment in segments)
         or _FORBIDDEN_SEGMENTS & set(segments)
+    ):
+        raise SourceUnavailable("Flyt-klienten nektet et kall som ikke er en lesing")
+    if (
+        method == "GET"
+        and len(segments) == 6
+        and segments[0] == "vfk"
+        and segments[1] == "v1"
+        and segments[2] == "children"
+        and segments[4] == "announcements"
+        and segments[5].lower() in _RESERVED_ANNOUNCEMENT_IDS
     ):
         raise SourceUnavailable("Flyt-klienten nektet et kall som ikke er en lesing")
     for allowed_method, pattern, keys in READ_ROUTES:
@@ -110,9 +138,14 @@ def guard_route(method: str, path: str, query: Mapping[str, str] | None = None) 
     raise SourceUnavailable("Flyt-klienten nektet et kall som ikke er en lesing")
 
 
-def guard_attachment(url: str) -> str:
-    """Attachments come from the guardian API host or the signed photo host."""
-
+def _parse_attachment_url(url: str) -> tuple[str, str]:
+    if (
+        not isinstance(url, str)
+        or not url
+        or len(url) > 8192
+        or any(ord(character) < 33 or ord(character) == 127 for character in url)
+    ):
+        raise SourceUnavailable("Vedlegget i Flyt har en ugyldig adresse")
     try:
         parsed = urllib.parse.urlsplit(url)
         host = (parsed.hostname or "").lower()
@@ -123,7 +156,6 @@ def guard_attachment(url: str) -> str:
     segments = path.split("/")
     if (
         parsed.scheme != "https"
-        or host not in (API_HOST, MEDIA_HOST)
         or port not in (None, 443)
         or parsed.username is not None
         or parsed.password is not None
@@ -132,7 +164,62 @@ def guard_attachment(url: str) -> str:
         or _FORBIDDEN_SEGMENTS & set(segments)
     ):
         raise SourceUnavailable("Vedlegget i Flyt ligger på en adresse som ikke er godkjent")
+    return host, path
+
+
+def guard_announcement_attachment(url: str) -> str:
+    """Announcement attachments come only from the exact measured media host."""
+
+    host, _path = _parse_attachment_url(url)
+    if host != MEDIA_HOST:
+        raise SourceUnavailable("Vedlegget i Flyt ligger på en adresse som ikke er godkjent")
     return url
+
+
+def guard_attachment(url: str) -> str:
+    """Attachments come from the signed media host, or allowlisted API paths (none)."""
+
+    host, path = _parse_attachment_url(url)
+    if host == MEDIA_HOST:
+        return url
+    if host == API_HOST and any(
+        pattern.fullmatch(path.lstrip("/")) for pattern in API_ATTACHMENT_PATHS
+    ):
+        return url
+    raise SourceUnavailable("Vedlegget i Flyt ligger på en adresse som ikke er godkjent")
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def safe_attachment_filename(name: str) -> str:
+    """Turn an untrusted provider filename into a safe local basename."""
+
+    if not isinstance(name, str):
+        return "vedlegg"
+    parts = [part for part in re.split(r"[/\\]", name) if part]
+    base = parts[-1] if parts else ""
+    base = _UNSAFE_FILENAME_CHARS.sub("_", base).strip(" .")
+    if not base or base in {".", ".."}:
+        return "vedlegg"
+    raw_suffix = Path(base).suffix
+    if raw_suffix and _SAFE_SUFFIX.fullmatch(raw_suffix) and base != raw_suffix:
+        suffix = raw_suffix
+        stem = base[: -len(suffix)].rstrip(" .")
+    else:
+        suffix = ""
+        stem = base
+    if not stem or stem in {".", ".."}:
+        stem = "vedlegg"
+    if stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+        stem = f"vedlegg-{stem}"
+    max_stem_bytes = _MAX_ATTACHMENT_FILENAME_BYTES - len(suffix.encode("utf-8"))
+    stem = _truncate_utf8(stem, max_stem_bytes).rstrip(" .") or "vedlegg"
+    return f"{stem}{suffix}"
 
 
 def default_transport() -> ApiTransport:
@@ -182,11 +269,8 @@ class Client:
         refresh_session(self.root, transport=self.auth_transport)
         self.session = local_session_for_use(self.root)
 
-    def _headers(self, *, photo: bool = False) -> dict[str, str]:
-        # The app's photo interceptor sends no Session-Id.
-        return guardian_headers(
-            self.customer_key, None if photo else self.session.get("session_id")
-        )
+    def _headers(self) -> dict[str, str]:
+        return guardian_headers(self.customer_key, self.session.get("session_id"))
 
     def _authorized(self, operation: Callable[[str], Any]) -> Any:
         for attempt in (0, 1):
@@ -217,6 +301,8 @@ class Client:
         path: str,
         payload: Mapping[str, Any] | None = None,
         query: Mapping[str, str] | None = None,
+        *,
+        memoize: bool = True,
     ) -> Any:
         guard_route(method, path, query)
         url = f"{API_BASE_URL}/{path}"
@@ -240,35 +326,40 @@ class Client:
                     )
                 )
 
+        if not memoize or (method == "GET" and _ANNOUNCEMENT_DETAIL_ROUTE.fullmatch(path)):
+            return load()
+
         from .sync_snapshot import memo_read
 
         return memo_read(self.root, SOURCE, (method, url, payload), load)
 
-    def download(self, url: str, target: Path, budget: DownloadBudget) -> DownloadResult:
+    def download(
+        self,
+        url: str,
+        target: Path,
+        budget: DownloadBudget,
+        *,
+        guard: Callable[[str], str] = guard_attachment,
+    ) -> DownloadResult:
+        guard(url)
         guard_attachment(url)
         limit = min(MAX_ATTACHMENT_BYTES, budget.limit - budget.used)
-        if urllib.parse.urlsplit(url).hostname.lower() == MEDIA_HOST:
-            # The signature in the link is the authorization; no token leaves
-            # for the photo host. An expired link needs a fresh read.
-            try:
-                result = self.transport.download(url, target, max_bytes=limit)
-            except ApiHTTPError as exc:
-                raise SourceUnavailable(
-                    f"Bildet i Flyt kunne ikke hentes (HTTP {exc.status_code}); "
-                    "les innlegget på nytt"
-                ) from None
-            except ApiTransportError:
-                raise SourceUnavailable("Bildet i Flyt kunne ikke hentes") from None
-        else:
-            result = self._authorized(
-                lambda token: self.transport.download(
-                    url,
-                    target,
-                    bearer_token=token,
-                    headers=self._headers(photo=True),
-                    max_bytes=limit,
-                )
+        # Signed media links authorize themselves; bearer tokens and
+        # Customer-Key headers never leave on a download.
+        try:
+            result = self.transport.download(
+                url,
+                target,
+                max_bytes=limit,
+                require_complete_ok=True,
             )
+        except ApiHTTPError as exc:
+            raise SourceUnavailable(
+                f"Vedlegget i Flyt kunne ikke hentes (HTTP {exc.status_code}); "
+                "les innholdet på nytt"
+            ) from None
+        except ApiTransportError:
+            raise SourceUnavailable("Vedlegget i Flyt kunne ikke hentes") from None
         budget.consume(int(getattr(result, "byte_size", 0) or 0))
         return result
 
@@ -432,6 +523,53 @@ def announcements(client: Client, placement: Placement, since: datetime | None =
         since=since,
         stamp=lambda row: _instant(row.get("lastEditedDate") or row.get("startDate")),
     )
+
+
+def announcement_detail(
+    client: Client, placement: Placement, announcement_id: str
+) -> dict[str, Any]:
+    """One announcement with fresh signed attachment URLs; read live, never memoized."""
+
+    placement_id = _identifier(placement.placement_id)
+    ann_id = _identifier(announcement_id)
+    if placement_id is None or ann_id is None or ann_id.lower() in _RESERVED_ANNOUNCEMENT_IDS:
+        raise SourceUnavailable("Flyt-klienten nektet et ugyldig beskjedoppslag")
+    reply = client.read(
+        "GET",
+        f"vfk/v1/children/{placement_id}/announcements/{ann_id}",
+        memoize=False,
+    )
+    if not isinstance(reply, Mapping) or reply.get("id") != ann_id:
+        raise SourceUnavailable("Flyt returnerte en ugyldig beskjeddetalj")
+    return dict(reply)
+
+
+def resolve_announcement_attachment_url(
+    client: Client,
+    placement: Placement,
+    announcement_id: str,
+    attachment_id: str,
+    file_name: str,
+) -> str:
+    """Resolve and verify one announcement attachment URL from a live detail read."""
+
+    att_id = _identifier(attachment_id)
+    if att_id is None or not isinstance(file_name, str) or not file_name.strip():
+        raise SourceUnavailable("Vedlegget på beskjeden mangler gyldig ID eller filnavn")
+    detail = announcement_detail(client, placement, announcement_id)
+    rows = detail.get("attachments")
+    if not isinstance(rows, list):
+        raise SourceUnavailable("Vedlegget i Flyt kunne ikke bekreftes mot beskjeddetaljen")
+    matches = [row for row in rows if isinstance(row, Mapping) and row.get("id") == att_id]
+    if len(matches) != 1:
+        raise SourceUnavailable("Vedlegget i Flyt kunne ikke bekreftes mot beskjeddetaljen")
+    match = matches[0]
+    if not isinstance(match.get("fileName"), str) or match["fileName"] != file_name:
+        raise SourceUnavailable("Vedlegget i Flyt er endret og kan ikke lastes ned")
+    url = match.get("url")
+    if not isinstance(url, str) or not url:
+        raise SourceUnavailable("Vedlegget i Flyt mangler nedlastingsadresse")
+    return guard_announcement_attachment(url)
 
 
 def diary_post(client: Client, placement: Placement, post_id: str) -> dict[str, Any]:
@@ -674,19 +812,97 @@ def _attachments(rows: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _announcement_attachments(
+    rows: Any, placement_id: str, announcement_id: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """Build announcement attachment metadata without storing download URLs.
+
+    Live announcement search rows carry ``{id, fileName}`` without ``url``.
+    Legacy rows with ``url`` whose identity cannot be verified against a detail
+    response (missing ID, missing filename or literal ``vedlegg``) preserve
+    their public metadata and content hash byte-for-byte, while marking
+    ``_spec`` unverifiable so download is refused before transport.
+    """
+    from .live_readers import attachment_metadata
+
+    if rows is None:
+        return [], True
+    if not isinstance(rows, list):
+        return [], False
+    id_counts: dict[str, int] = {}
+    for row in rows:
+        if isinstance(row, Mapping):
+            raw_id = row.get("id")
+            if isinstance(raw_id, str) and raw_id:
+                id_counts[raw_id] = id_counts.get(raw_id, 0) + 1
+    duplicate_ids = {raw_id for raw_id, count in id_counts.items() if count > 1}
+    result: list[dict[str, Any]] = []
+    complete = not duplicate_ids
+    for row in rows:
+        if not isinstance(row, Mapping):
+            complete = False
+            continue
+        raw_id = row.get("id")
+        if isinstance(raw_id, str) and raw_id in duplicate_ids:
+            complete = False
+            continue
+        att_id = _identifier(raw_id)
+        raw_name = row.get("fileName")
+        has_url = isinstance(row.get("url"), str)
+        valid_name = isinstance(raw_name, str) and bool(raw_name.strip())
+        if has_url:
+            if att_id is not None and valid_name and raw_name != "vedlegg":
+                meta = attachment_metadata({"id": att_id, "fileName": raw_name})
+                meta["_spec"] = {
+                    "kind": "announcement",
+                    "placement_id": placement_id,
+                    "announcement_id": announcement_id,
+                    "id": att_id,
+                    "fileName": raw_name,
+                }
+                result.append(meta)
+            else:
+                meta = attachment_metadata(
+                    {"id": raw_id, "fileName": raw_name, "url": row["url"]}
+                )
+                meta["_spec"] = {
+                    "kind": "announcement",
+                    "placement_id": placement_id,
+                    "announcement_id": announcement_id,
+                    "unverifiable": True,
+                }
+                result.append(meta)
+        elif att_id is not None and valid_name:
+            meta = attachment_metadata({"id": att_id, "fileName": raw_name})
+            meta["_spec"] = {
+                "kind": "announcement",
+                "placement_id": placement_id,
+                "announcement_id": announcement_id,
+                "id": att_id,
+                "fileName": raw_name,
+            }
+            result.append(meta)
+        else:
+            complete = False
+    return result, complete
+
+
 def normalize_announcement(row: Mapping[str, Any], placement: Placement) -> dict[str, Any]:
     item = _base("announcement", placement, row["id"], topic="Beskjed")
+    attachments, attachments_complete = _announcement_attachments(
+        row.get("attachments"), placement.placement_id, row["id"]
+    )
     item.update(
         published_at=_iso(row.get("startDate")),
         changed_at=_iso(row.get("lastEditedDate")),
         title=row.get("title") if isinstance(row.get("title"), str) and row["title"] else "Beskjed",
         body=html_to_text(row.get("content")) or "",
-        attachments=_attachments(row.get("attachments")),
+        attachments=attachments,
     )
     stop = _iso(row.get("stopDate"))
     if stop:
         item["date_note"] = f"Vises til {stop[:10]}"
-    if row.get("hasAttachments") is True and not item["attachments"]:
+    if not attachments_complete or (row.get("hasAttachments") is True and not item["attachments"]):
         item["content_complete"] = False
     return item
 

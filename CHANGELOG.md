@@ -15,6 +15,8 @@
 - Offentlig CI (`Kontroller pakken`) kjører på både Linux og Windows, og tekstfiler leses/skrives alltid med eksplisitt UTF-8-tegnsett.
 - Internt: støtte for eksterne tjenester via `sources.register` ([tjenester utenfor pakken](docs/adding-a-service.md#tjenester-utenfor-pakken-internt-api)).
 - Windows: opprydding av midlertidige vedleggsmapper sender ikke lenger et avbruddssignal (Ctrl-C) til serveren etter at et vedlegg er lest.
+- Flyt leser nå vedlegg på barnehagebeskjeder: listen bygger vedlegg fra søkeradenes ID og filnavn uten detaljoppslag, og nedlasting henter fersk signert adresse på `scdn.barnehage.visma.no` via beskjedens detaljrute utenom snapshot-mellomlagring, med krav om HTTP 200 og ikke-tom kropp.
+- Flyt (atferdsendring): vedleggsnedlasting fra API-verten (`api.guardian.mobile.skole.visma.no`), som aldri er observert, er fjernet og gir nå en tydelig feil; bearer-token og `Customer-Key` sendes aldri på vedleggsnedlasting, bare på lesekall mot API-verten ([Flyt](docs/flyt.md)).
 
 ## 1.0.0rc3
 

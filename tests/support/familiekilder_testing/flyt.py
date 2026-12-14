@@ -6,10 +6,16 @@ import copy
 import threading
 import urllib.parse
 from collections.abc import Mapping
+from email.message import Message
 from pathlib import Path
 from typing import Any, Callable
 
-from familiekilder.api_transport import DownloadResult
+from familiekilder.api_transport import (
+    DEFAULT_MAX_DOWNLOAD_BYTES,
+    ApiHTTPError,
+    DownloadResult,
+    save_download_response,
+)
 from familiekilder.flyt_auth import API_BASE_URL, MUNICIPALITIES_ENDPOINT
 
 # Invented municipalities; the last entry is invalid and must be skipped.
@@ -58,10 +64,52 @@ DEFAULT_GUARDIAN_CHILDREN: list[dict[str, Any]] = [
 ]
 
 
+class FakeDownloadResponse:
+    """Minimal HTTP-like response for testing download streaming and limits."""
+
+    def __init__(
+        self,
+        body: bytes = b"",
+        *,
+        status: int = 200,
+        headers: Mapping[str, str] | None = None,
+        chunks: list[bytes] | None = None,
+        error_after_chunks: Exception | None = None,
+    ) -> None:
+        self.status = status
+        self.headers = Message()
+        for key, value in (headers or {}).items():
+            self.headers[key] = value
+        self._chunks = list(chunks) if chunks is not None else ([body] if body else [])
+        self._error_after_chunks = error_after_chunks
+        self.closed = False
+
+    def read(self, amount: int | None = None) -> bytes:
+        if not self._chunks:
+            if self._error_after_chunks is not None:
+                error = self._error_after_chunks
+                self._error_after_chunks = None
+                raise error
+            return b""
+        chunk = self._chunks[0]
+        if amount is not None and amount >= 0 and len(chunk) > amount:
+            self._chunks[0] = chunk[amount:]
+            return chunk[:amount]
+        return self._chunks.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class FakeGuardianTransport:
     """Read-only fake transport for Flyt's guardian API routes."""
 
-    def __init__(self, routes: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        routes: Mapping[str, Any] | None = None,
+        *,
+        downloads: Mapping[str, Any] | None = None,
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.failures: dict[str, list[Exception]] = {}
         self.routes: dict[str, Any] = (
@@ -69,6 +117,7 @@ class FakeGuardianTransport:
             if routes is not None
             else {"v1/children": copy.deepcopy(DEFAULT_GUARDIAN_CHILDREN)}
         )
+        self.downloads: dict[str, Any] = dict(downloads or {})
 
     def _route_path(self, url: str) -> tuple[str, dict[str, list[str]]]:
         parsed = urllib.parse.urlsplit(url)
@@ -137,13 +186,78 @@ class FakeGuardianTransport:
         bearer_token: str | None = None,
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
+        allowed_content_types: set[str] | frozenset[str] | None = None,
+        require_complete_ok: bool = False,
     ) -> DownloadResult:
-        destination = Path(target)
-        destination.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        payload = b"fixture"
-        destination.write_bytes(payload)
-        destination.chmod(0o600)
-        return DownloadResult(len(payload), "0" * 64, "application/octet-stream")
+        parsed = urllib.parse.urlsplit(url)
+        self.calls.append(
+            {
+                "method": "DOWNLOAD",
+                "url": url,
+                "host": parsed.hostname,
+                "path": parsed.path,
+                "query": parsed.query,
+                "bearer_token": bearer_token,
+                "headers": dict(headers or {}),
+                "max_bytes": max_bytes,
+                "require_complete_ok": require_complete_ok,
+            }
+        )
+        for key in (url, parsed.path, parsed.hostname or ""):
+            queue = self.failures.get(key)
+            if queue:
+                raise queue.pop(0)
+        spec: Any = None
+        for key in (url, parsed.path, parsed.hostname or ""):
+            if key in self.downloads:
+                spec = self.downloads[key]
+                break
+        if callable(spec):
+            spec = spec(url)
+        if isinstance(spec, FakeDownloadResponse):
+            response = spec
+        elif isinstance(spec, Mapping):
+            body = spec.get("body", b"")
+            response_headers = dict(spec.get("headers") or {})
+            if "Content-Length" not in response_headers and spec.get("include_length", True):
+                response_headers["Content-Length"] = str(len(body))
+            response = FakeDownloadResponse(
+                body,
+                status=int(spec.get("status", 200)),
+                headers=response_headers,
+                chunks=spec.get("chunks"),
+                error_after_chunks=spec.get("error_after_chunks"),
+            )
+        elif isinstance(spec, bytes):
+            response = FakeDownloadResponse(
+                spec,
+                status=200,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(spec)),
+                },
+            )
+        else:
+            payload = b"fixture"
+            response = FakeDownloadResponse(
+                payload,
+                status=200,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(payload)),
+                },
+            )
+        if not 200 <= int(response.status) < 300:
+            response.close()
+            raise ApiHTTPError(int(response.status))
+        limit = DEFAULT_MAX_DOWNLOAD_BYTES if max_bytes is None else max_bytes
+        return save_download_response(
+            response,
+            target,
+            max_bytes=limit,
+            allowed_content_types=allowed_content_types,
+            require_complete_ok=require_complete_ok,
+        )
 
 
 class FakeMunicipalityTransport:

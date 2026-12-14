@@ -193,6 +193,7 @@ class _PinnedResponse:
     ) -> None:
         self._response = response
         self._connection = connection
+        self.status = int(response.status)
         self.headers = response.headers
 
     def read(self, amount: int | None = None) -> bytes:
@@ -683,6 +684,7 @@ class ApiTransport:
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
         allowed_content_types: set[str] | frozenset[str] | None = None,
+        require_complete_ok: bool = False,
     ) -> DownloadResult:
         """Stream one allowlisted response atomically into ``.private``."""
 
@@ -695,9 +697,19 @@ class ApiTransport:
         result = save_download_response(
             response, target, max_bytes=limit,
             allowed_content_types=allowed_content_types,
+            require_complete_ok=require_complete_ok,
         )
         api_call_completed()
         return result
+
+
+def _response_status(response: Any) -> int | None:
+    status = getattr(response, "status", None)
+    if status is None and callable(getattr(response, "getcode", None)):
+        status = response.getcode()
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    return None
 
 
 def _download_destination(target, limit):
@@ -719,15 +731,34 @@ def _download_destination(target, limit):
     return destination
 
 
-def save_download_response(response, target, *, max_bytes, allowed_content_types=None, consume=None) -> DownloadResult:
+def save_download_response(
+    response,
+    target,
+    *,
+    max_bytes,
+    allowed_content_types=None,
+    consume=None,
+    require_complete_ok: bool = False,
+) -> DownloadResult:
     """Commit a complete, bounded response atomically; always close the response.
 
     URL, redirect and authentication policy remain the caller's responsibility.
     ``consume`` can enforce an aggregate run budget before bytes reach disk.
+    When ``require_complete_ok`` is true, only HTTP 200 with a non-empty body
+    is accepted.
     """
     limit = max_bytes
     try:
         destination = _download_destination(target, limit)
+        if require_complete_ok:
+            status = _response_status(response)
+            if status != 200:
+                if status is not None:
+                    raise ApiHTTPError(
+                        status,
+                        headers=_version_headers(getattr(response, "headers", None)),
+                    )
+                raise ApiTransportError("Vedlegget ga ikke fullstendig HTTP 200-svar")
         content_type_header = response.headers.get("Content-Type")
         content_type = (
             content_type_header.split(";", 1)[0].strip().lower()
@@ -745,6 +776,8 @@ def save_download_response(response, target, *, max_bytes, allowed_content_types
                 raise ApiTransportError("Vedlegget oppga ugyldig størrelse") from None
             if declared < 0 or declared > limit:
                 raise ApiTransportError("Vedlegget overskred nedlastingsgrensen")
+            if require_complete_ok and declared == 0:
+                raise ApiTransportError("Vedlegget var tomt")
 
         temporary_path: Path | None = None
         digest = hashlib.sha256()
@@ -780,6 +813,8 @@ def save_download_response(response, target, *, max_bytes, allowed_content_types
                     temporary.write(chunk)
                 if declared is not None and total != declared:
                     raise ApiTransportError("Vedlegget ble ikke lastet ned fullstendig")
+                if require_complete_ok and total == 0:
+                    raise ApiTransportError("Vedlegget var tomt")
                 temporary.flush()
                 os.fsync(temporary.fileno())
             os.replace(temporary_path, destination)

@@ -82,6 +82,22 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"partial-download-secret")
         elif self.path == "/oversized-download":
             self._send(200, b"too-large")
+        elif self.path == "/download-204":
+            self.send_response(204)
+            self.end_headers()
+        elif self.path == "/download-206":
+            self.send_response(206)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Range", "bytes 0-3/10")
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"part")
+        elif self.path == "/download-empty":
+            self._send(200, b"", "text/plain")
+        elif self.path == "/download-empty-stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
         else:
             self._send(404, b"{}")
 
@@ -180,6 +196,10 @@ class ApiTransportTests(unittest.TestCase):
             "/download",
             "/truncated-download",
             "/oversized-download",
+            "/download-204",
+            "/download-206",
+            "/download-empty",
+            "/download-empty-stream",
         )
         return ApiTransport(
             allowed_urls={self.base + path for path in paths},
@@ -471,6 +491,160 @@ class ApiTransportTests(unittest.TestCase):
                 self.transport().download(self.base + "/truncated-download", target, max_bytes=1000)
             self.assertEqual(target.read_bytes(), previous)
             self.assertEqual(list(target.parent.glob("*.tmp")), [])
+
+    def test_download_complete_ok_is_opt_in_and_preserves_default_for_other_connectors(
+        self,
+    ) -> None:
+        transport = self.transport()
+        with tempfile.TemporaryDirectory() as temporary:
+            private_dir = Path(temporary) / ".private"
+            # Default behavior (used by other connectors) remains unchanged.
+            for index, path in enumerate(
+                ("/download-204", "/download-206", "/download-empty", "/download-empty-stream")
+            ):
+                target = private_dir / f"default-{index}.bin"
+                with self.subTest(mode="default", path=path):
+                    result = transport.download(self.base + path, target)
+                    self.assertTrue(target.is_file())
+                    self.assertEqual(target.stat().st_size, result.byte_size)
+
+            # With require_complete_ok=True, only HTTP 200 with a non-empty body succeeds.
+            ok_target = private_dir / "ok.txt"
+            ok_result = transport.download(
+                self.base + "/download", ok_target, require_complete_ok=True
+            )
+            self.assertEqual(ok_result.byte_size, len(b"attachment-bytes"))
+            self.assertEqual(ok_target.read_bytes(), b"attachment-bytes")
+
+            for name, path, expected_status in (
+                ("204", "/download-204", 204),
+                ("206", "/download-206", 206),
+            ):
+                target = private_dir / f"strict-{name}.bin"
+                with self.subTest(mode="strict", path=path):
+                    with self.assertRaises(ApiHTTPError) as raised:
+                        transport.download(self.base + path, target, require_complete_ok=True)
+                    self.assertEqual(raised.exception.status_code, expected_status)
+                    self.assertFalse(target.exists())
+                    self.assertEqual(list(private_dir.glob(f".{target.name}.*")), [])
+
+            for name, path in (
+                ("empty", "/download-empty"),
+                ("empty-stream", "/download-empty-stream"),
+            ):
+                target = private_dir / f"strict-{name}.bin"
+                with self.subTest(mode="strict", path=path):
+                    with self.assertRaises(ApiTransportError):
+                        transport.download(self.base + path, target, require_complete_ok=True)
+                    self.assertFalse(target.exists())
+                    self.assertEqual(list(private_dir.glob(f".{target.name}.*")), [])
+
+    def test_pinned_response_exposes_status_for_require_complete_ok(self) -> None:
+        transport = ApiTransport(allowed_hosts={"files.example"})
+
+        def run_case(
+            status: int,
+            body: bytes,
+            headers: dict[str, str],
+            *,
+            require_complete_ok: bool,
+            target: Path,
+        ):
+            closed = {"response": False, "connection": False}
+
+            class FakeHTTPResponse:
+                def __init__(self) -> None:
+                    self.status = status
+                    self.headers = Message()
+                    for key, value in headers.items():
+                        self.headers[key] = value
+                    self._stream = body
+
+                def read(self, amount: int | None = None) -> bytes:
+                    if not self._stream:
+                        return b""
+                    if amount is None or amount < 0:
+                        chunk, self._stream = self._stream, b""
+                        return chunk
+                    chunk, self._stream = self._stream[:amount], self._stream[amount:]
+                    return chunk
+
+                def close(self) -> None:
+                    closed["response"] = True
+
+            class FakeConnection:
+                def __init__(self, _hostname: str, _address: str, *, timeout: float) -> None:
+                    self.timeout = timeout
+
+                def connect(self) -> None:
+                    return None
+
+                def request(self, _method: str, _path: str, *, body=None, headers=None) -> None:
+                    return None
+
+                def getresponse(self) -> FakeHTTPResponse:
+                    return FakeHTTPResponse()
+
+                def close(self) -> None:
+                    closed["connection"] = True
+
+            with (
+                patch(
+                    "familiekilder.api_transport.socket.getaddrinfo",
+                    return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+                ),
+                patch("familiekilder.api_transport._PinnedHTTPSConnection", FakeConnection),
+            ):
+                try:
+                    return transport.download(
+                        "https://files.example/file.txt",
+                        target,
+                        require_complete_ok=require_complete_ok,
+                    ), closed
+                finally:
+                    self.assertTrue(closed["response"])
+                    self.assertTrue(closed["connection"])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            private_dir = Path(temporary) / ".private"
+            result, _closed = run_case(
+                200,
+                b"hello",
+                {"Content-Length": "5", "Content-Type": "image/[object Object]"},
+                require_complete_ok=True,
+                target=private_dir / "ok.txt",
+            )
+            self.assertEqual(result.byte_size, 5)
+            self.assertEqual((private_dir / "ok.txt").read_bytes(), b"hello")
+
+            # Other connectors (default) still accept 206 on pinned hosts.
+            partial_default, _closed = run_case(
+                206,
+                b"part",
+                {"Content-Length": "4", "Content-Type": "text/plain"},
+                require_complete_ok=False,
+                target=private_dir / "partial-default.txt",
+            )
+            self.assertEqual(partial_default.byte_size, 4)
+
+            for label, status, body, headers in (
+                ("204", 204, b"", {}),
+                ("206", 206, b"part", {"Content-Length": "4"}),
+                ("empty-declared", 200, b"", {"Content-Length": "0"}),
+                ("empty-stream", 200, b"", {}),
+            ):
+                target = private_dir / f"pinned-{label}.txt"
+                with self.subTest(label=label):
+                    with self.assertRaises(ApiTransportError):
+                        run_case(
+                            status,
+                            body,
+                            headers,
+                            require_complete_ok=True,
+                            target=target,
+                        )
+                    self.assertFalse(target.exists())
+                    self.assertEqual(list(private_dir.glob(f".{target.name}.*")), [])
 
 
 class SharedDownloadTests(unittest.TestCase):
