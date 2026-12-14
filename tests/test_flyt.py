@@ -2118,5 +2118,49 @@ class FlytReadTests(unittest.TestCase):
                     runtime.close()
 
 
+class FlytEventAttachmentCountTests(unittest.TestCase):
+    """An event that reports more attachments than the item lists is incomplete."""
+
+    def setUp(self):
+        self.placement = flyt.Placement(PLACEMENT, "barn-1", "Ola")
+        self.row = {**EVENTS[date(2026, 11, 20)], "description": "Ta med lykt."}
+
+    def test_listed_attachment_matches_count(self):
+        item = flyt.normalize_event(
+            {
+                **self.row,
+                "attachments": [
+                    {"id": "fil-2", "fileName": "program.pdf", "url": f"{MEDIA}/bhg/program.pdf"}
+                ],
+            },
+            self.placement,
+        )
+        self.assertEqual(len(item["attachments"]), 1)
+        self.assertNotIn("content_complete", item)
+
+    def test_attachment_row_without_url_marks_event_incomplete(self):
+        item = flyt.normalize_event(
+            {**self.row, "attachments": [{"id": "fil-2", "fileName": "program.pdf"}]},
+            self.placement,
+        )
+        self.assertEqual(item["attachments"], [])
+        self.assertIs(item["content_complete"], False)
+
+    def test_count_without_attachment_rows_marks_event_incomplete(self):
+        item = flyt.normalize_event({**self.row, "attachments": []}, self.placement)
+        self.assertIs(item["content_complete"], False)
+
+    def test_zero_missing_or_odd_count_changes_nothing(self):
+        for count in (0, None, True, "1"):
+            with self.subTest(count=count):
+                row = {**self.row, "attachments": []}
+                if count is None:
+                    row.pop("attachmentCount")
+                else:
+                    row["attachmentCount"] = count
+                item = flyt.normalize_event(row, self.placement)
+                self.assertNotIn("content_complete", item)
+
+
 if __name__ == "__main__":
     unittest.main()

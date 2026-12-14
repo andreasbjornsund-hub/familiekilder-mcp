@@ -2,6 +2,7 @@
 
 ## Ikke utgitt
 
+- Flyt: en kalenderhendelse som oppgir flere vedlegg (`attachmentCount`) enn de som kunne listes, merkes nå som ufullstendig i stedet for å se komplett ut ([Flyt](docs/flyt.md)).
 - Ny fast oppsettsside på `https://familiekilder.github.io/familiekilder-mcp/oppsett/` og fast lokal port `28417` for `familiekilder-mcp setup` (`--local` og `--port` for lokal reserve; se [Kom tilbake til oppsettet](docs/kom-i-gang.md#kom-tilbake-til-oppsettet)).
 - Veiviseren viser nå hvilke av Claude Desktop, Claude Code og ChatGPT / Codex som finnes på maskinen, med «Koble til» og «Koble fra» (inkludert støtte for Claude Code i `~/.claude.json`).
 - Gmail er fjernet; bruk assistentens egen Gmail-tilkobling i stedet. Eldre profiler med Gmail starter som før.

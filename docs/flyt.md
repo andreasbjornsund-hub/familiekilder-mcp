@@ -160,8 +160,13 @@ leveres.
 
 - Hvordan `FromMessageId` blar i en meldingstråd (tråden var tom), og hvordan en
   melding ser ut.
-- Hvor vedlegg til kalenderhendelser ligger. Bare `scdn.barnehage.visma.no`
-  godtas for vedleggsnedlasting; API-verten og andre verter gir en tydelig feil.
+- Hvor vedlegg til kalenderhendelser ligger, og hvordan vedleggsradene ser ut.
+  Søkeraden har `attachmentCount` og detaljsvaret har `attachments`, men ingen
+  hendelse med vedlegg er sett i en ekte konto (14. desember 2026). Bare rader
+  med `url` på `scdn.barnehage.visma.no` blir til vedlegg; API-verten og andre
+  verter gir en tydelig feil. Sier `attachmentCount` at hendelsen har flere
+  vedlegg enn de som ble listet, merkes hendelsen `content_complete=false`, så
+  et vedlegg uten adresse ikke forsvinner stille.
 - Fravær, flere barn, flere kommuner og skole/SFO.
 
 Skriving er ikke implementert: ingen meldinger, fravær, samtykker eller

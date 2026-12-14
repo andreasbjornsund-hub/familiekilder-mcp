@@ -968,9 +968,22 @@ def normalize_event(row: Mapping[str, Any], placement: Placement) -> dict[str, A
         date_note="Hele dagen" if row.get("isAllDay") is True else None,
         attachments=_attachments(row.get("attachments")),
     )
-    if row.get("_detail_missing"):
+    if row.get("_detail_missing") or _event_attachments_missing(row, item["attachments"]):
         item["content_complete"] = False
     return item
+
+
+def _event_attachments_missing(row: Mapping[str, Any], listed: list[dict[str, Any]]) -> bool:
+    """True when the event says it has more attachments than the item lists.
+
+    Search rows carry ``attachmentCount``. A detail row without a download
+    ``url`` is left out of the item, so the count is the only sign that
+    something is missing.
+    """
+    count = row.get("attachmentCount")
+    if isinstance(count, bool) or not isinstance(count, int):
+        return False
+    return count > len(listed)
 
 
 def normalize_absence(row: Mapping[str, Any], placement: Placement) -> dict[str, Any]:
