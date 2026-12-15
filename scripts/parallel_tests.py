@@ -289,6 +289,22 @@ def interrupted(signum, frame):
     raise KeyboardInterrupt
 
 
+def keep_awake(*, platform=sys.platform, start=subprocess.Popen):
+    """Hold a Mac awake for as long as this runner lives.
+
+    An idle Mac can sleep after a minute with nobody at it. The test
+    processes then stand still until the caller's own time limit stops the
+    run, which looks like a hang.
+    """
+    if platform != 'darwin':
+        return None
+    command = ['/usr/bin/caffeinate', '-is', '-w', str(os.getpid())]
+    try:
+        return start(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
 def main(arguments=None):
     # A Windows console or pipe can use a code page without every character a
     # test prints; show those as escapes instead of stopping the whole run.
@@ -309,6 +325,7 @@ def main(arguments=None):
     if options.retry_failed < 0:
         parser.error('--retry-failed må være minst 0')
 
+    keep_awake()
     # Largest first: long files should not start last and stretch the run.
     files = sorted(options.files, key=lambda path: path.stat().st_size, reverse=True)
     started = time.monotonic()
