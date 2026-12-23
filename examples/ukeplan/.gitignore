@@ -1,0 +1,6 @@
+/data/
+/config.json
+__pycache__/
+.env
+.venv/
+.pytest_cache/

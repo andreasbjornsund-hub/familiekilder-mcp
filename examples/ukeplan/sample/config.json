@@ -1,0 +1,16 @@
+{
+  "family_name": "Familien",
+  "timezone": "Europe/Oslo",
+  "children": [
+    {"name": "Emma", "color": "#8e44ad", "aliases": ["J2017"]},
+    {"name": "Noah", "color": "#1e88e5", "aliases": []}
+  ],
+  "weather": {"lat": 60.39, "lon": 5.32, "place": "Bergen"},
+  "feeds": [
+    {"name": "eksempel", "url": "demo"}
+  ],
+  "spond": {"enabled": false},
+  "kidplan": {"enabled": false},
+  "refresh_minutes": 30,
+  "ignore_titles": []
+}

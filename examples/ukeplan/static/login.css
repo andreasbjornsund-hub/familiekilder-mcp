@@ -1,0 +1,15 @@
+.login {
+  max-width: 360px;
+  margin-top: 12vh;
+}
+.login .google {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+  margin-top: 18px;
+  line-height: 26px;
+}
+.login .msg {
+  color: var(--red);
+  margin: 12px 0 0;
+}

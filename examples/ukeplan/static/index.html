@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Ukeplan">
+<meta name="theme-color" content="#f4f5f7">
+<title>Ukeplan</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="loadbar" aria-hidden="true"></div>
+<main class="card">
+  <header class="top">
+    <div>
+      <h1><span id="date">&nbsp;</span><span id="clock" hidden></span></h1>
+      <p class="sub"><span id="week"></span><span id="newbadge" class="newbadge" hidden></span><span id="demo" class="demo" hidden>eksempeldata</span></p>
+    </div>
+    <div class="controls">
+      <div id="filters" class="filters" role="group" aria-label="Vis for"></div>
+      <button id="wx" class="pill" type="button" aria-pressed="false"><span aria-hidden="true">⛅</span> Vær</button>
+      <button id="msgs" class="pill" type="button"><span aria-hidden="true">✉</span> Meldinger<span id="msgcount" class="count"></span></button>
+      <button id="dinner" class="pill" type="button"><span aria-hidden="true">🍽</span> Middag</button>
+      <button id="plan" class="pill" type="button"><span aria-hidden="true">▦</span> Barnehageuka</button>
+      <button id="add" class="pill" type="button"><span aria-hidden="true">＋</span> Legg til</button>
+      <button id="refresh" class="pill" type="button"><span aria-hidden="true" class="spin">↻</span> Oppdater</button>
+    </div>
+  </header>
+
+  <section id="digest" class="digest" aria-labelledby="dighead" hidden>
+    <h2 id="dighead"></h2>
+    <ul id="digpoints"></ul>
+    <p id="digfoot" class="digfoot"></p>
+  </section>
+
+  <nav id="tabs" class="tabs" aria-label="Vis">
+    <button type="button" data-view="idag">I dag <span></span></button>
+    <button type="button" data-view="imorgen">I morgen <span></span></button>
+    <button type="button" data-view="uka">Uka</button>
+    <button type="button" data-view="fremover">Fremover</button>
+  </nav>
+
+  <div class="cols">
+    <section id="week-col" aria-label="De neste sju dagene"><div class="skel"><i></i><i></i><i></i><i></i><i></i></div></section>
+    <section id="later-col" aria-label="Viktig fremover">
+      <h2 class="later-head"><span aria-hidden="true">☆</span> Viktig fremover <small>etter de neste 7 dagene</small></h2>
+      <div id="later"></div>
+    </section>
+  </div>
+
+  <footer id="sources" class="sources"></footer>
+</main>
+
+<dialog id="dlg">
+  <form id="addform" method="dialog">
+    <h2>Legg til</h2>
+    <div id="saybox" class="saybox">
+      <label>Skriv fritt, så plasserer Claude det
+        <textarea id="saytext" rows="2" maxlength="600" placeholder="taco på fredag, tannlege tirsdag 14.30"></textarea></label>
+      <p id="saymsg" class="dmsg" role="status" hidden></p>
+      <div class="actions"><button type="button" id="saygo" class="pill primary">Tolk og legg til</button></div>
+      <p class="orline">eller fyll inn selv</p>
+    </div>
+    <label>Hva <input name="title" required maxlength="200" autocomplete="off"></label>
+    <div class="row">
+      <label>Dato <input name="date" type="date" required></label>
+      <label>Klokka <input name="time" type="time"></label>
+    </div>
+    <div class="row">
+      <label>Hvem <select name="child" id="childsel"><option value="">Alle</option></select></label>
+      <label>Merke
+        <select name="kind">
+          <option value="">Velg selv</option>
+          <option value="frist">Frist</option>
+          <option value="ma_svare">Må svare</option>
+          <option value="ta_med">Ta med</option>
+          <option value="husk">Husk</option>
+          <option value="kamp">Kamp</option>
+          <option value="arrangement">Arrangement</option>
+          <option value="til_info">Til info</option>
+        </select>
+      </label>
+    </div>
+    <div class="actions">
+      <button type="button" id="cancel" class="pill">Avbryt</button>
+      <button type="submit" class="pill primary">Lagre</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="ddlg" aria-labelledby="dtitle">
+  <h2 id="dtitle"></h2>
+  <div id="dmeta" class="meta"></div>
+  <dl id="dfacts" class="facts"></dl>
+  <p id="dnote" class="dnote"></p>
+  <div id="dfull" class="dfull" hidden></div>
+  <div class="actions">
+    <button type="button" id="dread" class="pill" hidden>Les hele meldingen</button>
+    <a id="dlink" class="pill" target="_blank" rel="noopener noreferrer" hidden>Åpne</a>
+    <button type="button" id="dclose" class="pill primary">Lukk</button>
+  </div>
+</dialog>
+<dialog id="gdlg" class="wide" aria-labelledby="gtitle">
+  <div class="dhead"><h2 id="gtitle">Meldinger</h2><button type="button" class="x" data-close aria-label="Lukk">×</button></div>
+  <div id="gfilter" class="filters"></div>
+  <div id="glist" class="glist"></div>
+</dialog>
+<dialog id="pdlg" class="wide" aria-labelledby="ptitle">
+  <div class="dhead"><div id="pkids" class="filters"></div><button type="button" class="x" data-close aria-label="Lukk">×</button></div>
+  <h2 id="ptitle">Barnehageuka</h2>
+  <div id="pbody"></div>
+  <p id="pfoot" class="pfoot"></p>
+</dialog>
+<dialog id="mddlg" class="wide" aria-labelledby="mdtitle">
+  <div class="dhead"><h2 id="mdtitle">Middag denne uka</h2><button type="button" class="x" data-close aria-label="Lukk">×</button></div>
+  <div id="mdlist"></div>
+  <p id="mdmsg" class="dmsg" role="status" hidden></p>
+  <div class="actions"><button type="button" id="mdsuggest" class="pill">Foreslå for tomme dager</button></div>
+  <p class="pfoot">Skriv rett i feltene, eller lag en kalenderhendelse som heter «Middag: taco», så hentes den hit.</p>
+</dialog>
+<dialog id="mdlg" aria-labelledby="mtitle">
+  <h2 id="mtitle">Hvem har tilgang</h2>
+  <ul id="mlist" class="mlist"></ul>
+  <form id="mform">
+    <label>Legg til Google-konto <input name="email" type="email" autocomplete="off" autocapitalize="none" placeholder="navn@gmail.com" required></label>
+    <p id="mmsg" class="dmsg">De du legger til kan se tavla, men ikke endre noe.</p>
+    <div class="actions">
+      <button type="button" id="mclose" class="pill">Lukk</button>
+      <button type="submit" class="pill primary">Legg til</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="kdlg">
+  <form id="kpform" method="dialog">
+    <h2>Koble til KidPlan</h2>
+    <p id="kpmsg" class="dmsg" role="status">Samme innlogging som i KidPlan-appen. Passordet lagres ikke.</p>
+    <label>Brukernavn (e-post eller medlemsnummer) <input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Passord <input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="check"><input type="checkbox" id="kpshow"> Vis passord</label>
+    <div class="actions">
+      <button type="button" id="kpcancel" class="pill">Avbryt</button>
+      <button type="submit" class="pill primary">Koble til</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="sdlg">
+  <form id="spondform" method="dialog">
+    <h2>Koble til Spond</h2>
+    <p id="spondmsg" class="dmsg" role="status">Logger inn …</p>
+    <label>Kode fra Spond <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required></label>
+    <div class="actions">
+      <button type="button" id="spondcancel" class="pill">Avbryt</button>
+      <button type="submit" class="pill primary">Koble til</button>
+    </div>
+  </form>
+</dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+{
+  "family_name": "Familien",
+  "timezone": "Europe/Oslo",
+  "children": [
+    {
+      "name": "BARN1",
+      "age": 6,
+      "color": "#1e88e5",
+      "aliases": [
+        "3B"
+      ]
+    },
+    {
+      "name": "BARN2",
+      "age": 3,
+      "color": "#8e44ad",
+      "aliases": []
+    }
+  ],
+  "weather": {
+    "lat": 59.91,
+    "lon": 10.75,
+    "place": "Oslo"
+  },
+  "admins": [
+    "forelder1@example.com"
+  ],
+  "allowed_emails": [
+    "forelder1@example.com",
+    "forelder2@example.com"
+  ],
+  "calendar_account": "forelder1@example.com",
+  "google_calendars": [
+    {
+      "id": "forelder1@example.com",
+      "name": "forelder1",
+      "label": "Forelder 1 sin kalender"
+    },
+    {
+      "id": "forelder2@example.com",
+      "name": "forelder2",
+      "label": "Forelder 2 sin kalender",
+      "routine": "^(dag|vakt)$",
+      "skip_titles": []
+    }
+  ],
+  "feeds": [
+    {
+      "name": "skolerute",
+      "label": "Skolerute",
+      "url": "https://example.com/skolerute.ics",
+      "kind": "til_info"
+    }
+  ],
+  "school_calendars": [
+    {
+      "key": "skole",
+      "name": "Eksempel skole",
+      "url": "https://eksempel.osloskolen.no/kalender/",
+      "from": "2027-08-01",
+      "child": "BARN1"
+    }
+  ],
+  "spond": {
+    "enabled": true
+  },
+  "kidplan": {
+    "enabled": true
+  },
+  "allow_replies": false,
+  "planned_sources": [],
+  "refresh_minutes": 30,
+  "ignore_titles": [
+    "lunsj"
+  ]
+}
