@@ -8,8 +8,8 @@ TARGET_NAME="familiekilder-mcp"
 # The exact source to install. scripts/pin-installer sets these three together; the
 # checksum covers the name and content of every file, so it also fits install.ps1.
 REPOSITORY="andreasbjornsund-hub/familiekilder-mcp"
-SOURCE_COMMIT=""
-SOURCE_SHA256=""
+SOURCE_COMMIT="47ff8308bd20b5d7ee0890c425ca21892232eb60"
+SOURCE_SHA256="dbfd9928a81b3905a7ded74055f4bc3e0e97d139ab20e493cd76d22df681aa75"
 STAGE_DIR=""
 
 fail() {

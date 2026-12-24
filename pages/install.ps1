@@ -20,8 +20,8 @@ function Invoke-FamiliekilderInstall {
     # The exact source to install. scripts/pin-installer sets these three together; the
     # checksum covers the name and content of every file, so it also fits install.sh.
     $repository = 'andreasbjornsund-hub/familiekilder-mcp'
-    $sourceCommit = ''
-    $sourceSha256 = ''
+    $sourceCommit = '47ff8308bd20b5d7ee0890c425ca21892232eb60'
+    $sourceSha256 = 'dbfd9928a81b3905a7ded74055f4bc3e0e97d139ab20e493cd76d22df681aa75'
     $baseDir = (Get-Location).Path
     $targetDir = Join-Path $baseDir $targetName
 
