@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
@@ -227,11 +228,21 @@ def parse_iso(value: Any, field: str, *, date_only: bool = False) -> str | None:
     return parsed.astimezone(UTC).isoformat(timespec="seconds")
 
 
+# A small file can unpack to gigabytes. Markup makes the XML many times larger
+# than its text, so this is far above what a letter from a school needs.
+MAX_DOCX_XML = 8 * 1024 * 1024
+
+
 def _extract_docx(path: Path) -> str:
-    with zipfile.ZipFile(path) as archive:
-        xml = archive.read("word/document.xml").decode("utf-8", errors="replace")
+    with zipfile.ZipFile(path) as archive, archive.open("word/document.xml") as stream:
+        data = stream.read(MAX_DOCX_XML + 1)
+    if len(data) > MAX_DOCX_XML:
+        raise ValueError("word/document.xml er for stor")
+    xml = data.decode("utf-8", errors="replace")
     text = re.sub(r"</w:p>", "\n", xml)
-    text = re.sub(r"<[^>]+>", "", text)
+    # XML never has a bare "<" inside a tag. Stopping there keeps the search
+    # linear for a file with many "<" and no ">".
+    text = re.sub(r"<[^<>]+>", "", text)
     return html.unescape(text).strip()
 
 
@@ -276,5 +287,13 @@ def extract_text(path: Path, mime_type: str) -> tuple[str | None, str | None]:
                 )[:500]
             return result.stdout.strip(), None
         return None, "Ingen tekstuttrekker for MIME-typen"
-    except (OSError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
+    except (
+        OSError,
+        KeyError,
+        ValueError,
+        RuntimeError,
+        zipfile.BadZipFile,
+        zlib.error,
+        subprocess.TimeoutExpired,
+    ) as exc:
         return None, f"Tekstuttrekk feilet: {type(exc).__name__}: {exc}"[:500]

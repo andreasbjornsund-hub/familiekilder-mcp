@@ -39,7 +39,7 @@ classifiers = [
 ]
 dependencies = [
   "mcp==2.2.0",
-  "Pillow==12.3.0",
+  "Pillow==13.0.0",
   "PyJWT[crypto]==2.15.1",
   "cryptography==50.0.1",
   "keyring==25.7.0",

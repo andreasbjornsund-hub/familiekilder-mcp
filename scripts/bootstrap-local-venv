@@ -1,7 +1,7 @@
 #!/bin/sh
-# Create .private/venv and install familiekilder-mcp in it, editable, with the
-# direct dependencies pinned in pyproject.toml (transitive dependencies are not
-# hash-locked). Run it again after pulling new code.
+# Create .private/venv and install familiekilder-mcp in it, editable, with exactly
+# the packages in requirements.lock, each checked against its SHA-256. Run it
+# again after pulling new code.
 set -eu
 
 umask 077
@@ -40,12 +40,12 @@ bootstrap_python=${FAMILIEKILDER_BOOTSTRAP_PYTHON:-$(command -v python3 || true)
 if [ -z "$bootstrap_python" ] || [ ! -x "$bootstrap_python" ]; then
     fail "fant ikke en kjørbar Python 3-tolk"
 fi
-if ! "$bootstrap_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+if ! "$bootstrap_python" -I -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
     fail "Python 3.11 eller nyere kreves"
 fi
 
 if [ ! -x "$venv_root/bin/python" ]; then
-    "$bootstrap_python" -m venv "$venv_root" || fail "det lokale Python-miljøet kunne ikke opprettes"
+    "$bootstrap_python" -I -m venv "$venv_root" || fail "det lokale Python-miljøet kunne ikke opprettes"
 fi
 chmod 0700 "$venv_root" || fail ".private/venv kunne ikke sikres"
 
@@ -54,13 +54,27 @@ if [ ! -x "$venv_python" ]; then
     fail "det lokale Python-miljøet er ufullstendig"
 fi
 
-"$venv_python" -m pip install \
+lock_file="$project_root/requirements.lock"
+if [ ! -f "$lock_file" ]; then
+    fail "requirements.lock mangler. Hent hele prosjektet på nytt"
+fi
+
+# The lock also holds setuptools, so the second step downloads nothing.
+"$venv_python" -I -m pip install \
     --disable-pip-version-check \
     --no-input \
+    --require-hashes \
+    --requirement "$lock_file" \
+    || fail "de låste avhengighetene kunne ikke installeres"
+"$venv_python" -I -m pip install \
+    --disable-pip-version-check \
+    --no-input \
+    --no-deps \
+    --no-build-isolation \
     --editable "$project_root" \
-    || fail "familiekilder-mcp og de spesifiserte avhengighetene kunne ikke installeres"
+    || fail "familiekilder-mcp kunne ikke installeres"
 
-if ! "$venv_python" -c 'import familiekilder.source_cli' >/dev/null 2>&1; then
+if ! "$venv_python" -I -c 'import familiekilder.source_cli' >/dev/null 2>&1; then
     fail "familiekilder kan ikke importeres i det nye miljøet"
 fi
 

@@ -5,7 +5,11 @@
 set -eu
 
 TARGET_NAME="familiekilder-mcp"
-DEFAULT_ARCHIVE_URL="https://github.com/familiekilder/familiekilder-mcp/archive/refs/heads/main.tar.gz"
+# The exact source to install. scripts/pin-installer sets these three together; the
+# checksum covers the name and content of every file, so it also fits install.ps1.
+REPOSITORY="andreasbjornsund-hub/familiekilder-mcp"
+SOURCE_COMMIT=""
+SOURCE_SHA256=""
 STAGE_DIR=""
 
 fail() {
@@ -309,10 +313,12 @@ extract_and_install() {
   archive_path="$2"
   root_dir="$3"
   target_dir="$4"
-  "$python_bin" -I - "$archive_path" "$root_dir" "$target_dir" <<'PY'
+  expected_sha256="$5"
+  "$python_bin" -I - "$archive_path" "$root_dir" "$target_dir" "$expected_sha256" <<'PY'
 from pathlib import Path, PurePosixPath
 import ctypes
 import errno
+import hashlib
 import os
 import sys
 import tarfile
@@ -320,10 +326,12 @@ import tarfile
 archive_path = Path(sys.argv[1])
 root_dir = Path(sys.argv[2]).resolve()
 target_dir = Path(sys.argv[3])
+expected_sha256 = sys.argv[4]
 root_dir.mkdir(parents=True, exist_ok=True)
 
 top_levels = set()
 entries = []
+files = {}
 with tarfile.open(archive_path, "r:gz") as archive:
     for member in archive.getmembers():
         if member.type in (tarfile.XGLTYPE, tarfile.XHDTYPE):
@@ -334,7 +342,7 @@ with tarfile.open(archive_path, "r:gz") as archive:
         if not raw_name or raw_name == ".":
             continue
         posix_path = PurePosixPath(raw_name)
-        if posix_path.is_absolute() or ".." in posix_path.parts or not posix_path.parts:
+        if posix_path.is_absolute() or ".." in posix_path.parts or not posix_path.parts or "\n" in raw_name:
             raise SystemExit(f"Ugyldig sti i arkivet: {member.name}")
         if not (member.isdir() or member.isfile()):
             raise SystemExit(f"Ustøttet filtype i arkivet: {member.name}")
@@ -357,14 +365,23 @@ with tarfile.open(archive_path, "r:gz") as archive:
             source = archive.extractfile(member)
             if source is None:
                 raise SystemExit(f"Kunne ikke lese fil fra arkivet: {member.name}")
+            name = "/".join(relative_parts)
+            if name in files:
+                raise SystemExit(f"Samme fil finnes flere ganger i arkivet: {member.name}")
+            content_hash = hashlib.sha256()
             with source, target.open("wb") as handle:
                 while True:
                     chunk = source.read(65536)
                     if not chunk:
                         break
+                    content_hash.update(chunk)
                     handle.write(chunk)
+            files[name] = content_hash.hexdigest()
             os.chmod(target, 0o755 if (member.mode & 0o111) else 0o644)
 
+listing = "".join(f"{files[name]}  {name}\n" for name in sorted(files))
+if expected_sha256 and hashlib.sha256(listing.encode("utf-8")).hexdigest() != expected_sha256:
+    raise SystemExit("Kildekoden har feil kontrollsum og er ikke installert.")
 if not (root_dir / "scripts" / "setup.py").is_file():
     raise SystemExit("Arkivet mangler scripts/setup.py.")
 os.chmod(root_dir, 0o755)
@@ -464,7 +481,19 @@ main() {
   check_venv_support "$python_bin"
 
   if ! command -v curl >/dev/null 2>&1; then
-    fail "curl ble ikke funnet. Installer manuelt fra https://github.com/familiekilder/familiekilder-mcp."
+    fail "curl ble ikke funnet. Installer manuelt fra https://github.com/$REPOSITORY."
+  fi
+
+  if [ -n "${FAMILIEKILDER_ARCHIVE_URL:-}" ]; then
+    expected_sha256="${FAMILIEKILDER_ARCHIVE_SHA256:-}"
+    if [ -z "$expected_sha256" ]; then
+      printf 'Advarsel: FAMILIEKILDER_ARCHIVE_URL er satt uten FAMILIEKILDER_ARCHIVE_SHA256. Kildekoden blir ikke kontrollert.\n' >&2
+    fi
+  else
+    expected_sha256="$SOURCE_SHA256"
+    if [ -z "$SOURCE_COMMIT" ] || [ -z "$SOURCE_SHA256" ]; then
+      fail "Skriptet er ikke knyttet til en kontrollert versjon. Ingenting er installert."
+    fi
   fi
 
   trap cleanup EXIT INT TERM
@@ -475,11 +504,11 @@ main() {
   if [ -n "${FAMILIEKILDER_ARCHIVE_URL:-}" ]; then
     curl -fsSL "$FAMILIEKILDER_ARCHIVE_URL" -o "$archive_file" || fail "Kunne ikke laste ned kildekoden."
   else
-    curl -fsSL --proto '=https' --tlsv1.2 "$DEFAULT_ARCHIVE_URL" -o "$archive_file" || fail "Kunne ikke laste ned kildekoden fra GitHub."
+    curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/$REPOSITORY/archive/$SOURCE_COMMIT.tar.gz" -o "$archive_file" || fail "Kunne ikke laste ned kildekoden fra GitHub."
   fi
 
   extracted_dir="$STAGE_DIR/root"
-  extract_and_install "$python_bin" "$archive_file" "$extracted_dir" "$target_dir" || fail "Kunne ikke pakke ut eller plassere kildekoden."
+  extract_and_install "$python_bin" "$archive_file" "$extracted_dir" "$target_dir" "$expected_sha256" || fail "Kunne ikke pakke ut eller plassere kildekoden."
   manage_install_provenance "$python_bin" record "$target_dir" >/dev/null 2>&1 || true
 
   cleanup

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED = {".git", ".private", ".venv", "__pycache__", "build", "dist"}
 SOURCE_ENTRIES = (
     "AGENTS.md", "CHANGELOG.md", "LICENSE", "MANIFEST.in", "README.md",
-    "pyproject.toml", "src", "tests", "scripts", "docs", "pages", ".github", ".dockerignore",
+    "pyproject.toml", "requirements-build.in", "requirements.lock", "src", "tests", "scripts", "docs", "pages", ".github", ".dockerignore",
 )
 
 

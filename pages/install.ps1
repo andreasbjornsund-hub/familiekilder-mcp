@@ -17,7 +17,11 @@ function Invoke-FamiliekilderInstall {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $targetName = 'familiekilder-mcp'
-    $defaultArchiveUrl = 'https://github.com/familiekilder/familiekilder-mcp/archive/refs/heads/main.zip'
+    # The exact source to install. scripts/pin-installer sets these three together; the
+    # checksum covers the name and content of every file, so it also fits install.sh.
+    $repository = 'andreasbjornsund-hub/familiekilder-mcp'
+    $sourceCommit = ''
+    $sourceSha256 = ''
     $baseDir = (Get-Location).Path
     $targetDir = Join-Path $baseDir $targetName
 
@@ -394,7 +398,22 @@ raise SystemExit(1)
         # PowerShell Core manages TLS protocols automatically.
     }
 
-    $archiveUrl = if ($env:FAMILIEKILDER_ARCHIVE_URL) { $env:FAMILIEKILDER_ARCHIVE_URL } else { $defaultArchiveUrl }
+    if ($env:FAMILIEKILDER_ARCHIVE_URL) {
+        $archiveUrl = $env:FAMILIEKILDER_ARCHIVE_URL
+        $expectedSha256 = [string]$env:FAMILIEKILDER_ARCHIVE_SHA256
+        if (-not $expectedSha256) {
+            [Console]::Error.WriteLine('Advarsel: FAMILIEKILDER_ARCHIVE_URL er satt uten FAMILIEKILDER_ARCHIVE_SHA256. Kildekoden blir ikke kontrollert.')
+        }
+    } else {
+        if (-not $sourceCommit -or -not $sourceSha256) {
+            Set-ExitAndFail 'Skriptet er ikke knyttet til en kontrollert versjon. Ingenting er installert.'
+            return
+        }
+        $archiveUrl = "https://github.com/$repository/archive/$sourceCommit.zip"
+        $expectedSha256 = $sourceSha256
+    }
+    # Windows PowerShell 5.1 drops an empty argument, so "none" means no checksum.
+    if (-not $expectedSha256) { $expectedSha256 = 'none' }
     $stageName = ".familiekilder-install-$([guid]::NewGuid().ToString('N'))"
     $stageDir = Join-Path $baseDir $stageName
     $zipFile = Join-Path $stageDir 'source.zip'
@@ -412,6 +431,7 @@ raise SystemExit(1)
 
         $extractCode = @'
 from pathlib import Path, PurePosixPath
+import hashlib
 import os
 import sys
 import zipfile
@@ -419,10 +439,12 @@ import zipfile
 archive_path = Path(sys.argv[1])
 root_dir = Path(sys.argv[2]).resolve()
 target_dir = Path(sys.argv[3])
+expected_sha256 = sys.argv[4]
 root_dir.mkdir(parents=True, exist_ok=True)
 
 top_levels = set()
 entries = []
+files = {}
 with zipfile.ZipFile(archive_path, "r") as archive:
     for info in archive.infolist():
         if info.filename.startswith("/") or "\\" in info.filename:
@@ -433,7 +455,7 @@ with zipfile.ZipFile(archive_path, "r") as archive:
         if not raw_name or raw_name == ".":
             continue
         posix_path = PurePosixPath(raw_name)
-        if posix_path.is_absolute() or ".." in posix_path.parts or not posix_path.parts:
+        if posix_path.is_absolute() or ".." in posix_path.parts or not posix_path.parts or "\n" in raw_name:
             raise SystemExit(f"Ugyldig sti i arkivet: {info.filename}")
         mode = (info.external_attr >> 16) & 0o170000
         if mode == 0o120000:
@@ -454,13 +476,23 @@ with zipfile.ZipFile(archive_path, "r") as archive:
             target.mkdir(parents=True, exist_ok=True)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
+            name = "/".join(relative_parts)
+            if name in files:
+                raise SystemExit(f"Samme fil finnes flere ganger i arkivet: {info.filename}")
+            content_hash = hashlib.sha256()
             with archive.open(info, "r") as source, target.open("wb") as handle:
                 while True:
                     chunk = source.read(65536)
                     if not chunk:
                         break
+                    content_hash.update(chunk)
                     handle.write(chunk)
+            files[name] = content_hash.hexdigest()
 
+listing = "".join(f"{files[name]}  {name}\n" for name in sorted(files))
+actual_sha256 = hashlib.sha256(listing.encode("utf-8")).hexdigest()
+if expected_sha256 != "none" and actual_sha256 != expected_sha256:
+    raise SystemExit("Kildekoden har feil kontrollsum og er ikke installert.")
 if not (root_dir / "scripts" / "setup.py").is_file():
     raise SystemExit("Arkivet mangler scripts/setup.py.")
 
@@ -476,7 +508,7 @@ except OSError as exc:
         $extractScript = Join-Path $stageDir 'extract.py'
         [IO.File]::WriteAllText($extractScript, $extractCode, [Text.UTF8Encoding]::new($false))
         $global:LASTEXITCODE = $null
-        & $pythonExe -I $extractScript $zipFile $extractedRoot $targetDir
+        & $pythonExe -I $extractScript $zipFile $extractedRoot $targetDir $expectedSha256
         if ($LASTEXITCODE -ne 0) {
             Set-ExitAndFail 'Kunne ikke pakke ut eller plassere kildekoden.'
             return

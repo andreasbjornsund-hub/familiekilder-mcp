@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import http.server
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -23,6 +26,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PAGES_DIR = PROJECT_ROOT / "pages"
 INSTALL_SH = PAGES_DIR / "install.sh"
 INSTALL_PS1 = PAGES_DIR / "install.ps1"
+
+
+def _load_pin_installer():
+    path = PROJECT_ROOT / "scripts" / "pin-installer"
+    loader = importlib.machinery.SourceFileLoader("pin_installer", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+PIN_INSTALLER = _load_pin_installer()
 
 FAKE_PYPROJECT = b'[project]\nname = "familiekilder-mcp"\n'
 
@@ -145,16 +159,56 @@ class InstallScriptStaticTests(unittest.TestCase):
     def test_install_scripts_reference_github_archive_urls_and_safe_discovery(self) -> None:
         sh_text = INSTALL_SH.read_text(encoding="utf-8")
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
-        self.assertIn(
-            "https://github.com/familiekilder/familiekilder-mcp/archive/refs/heads/main.tar.gz",
-            sh_text,
-        )
-        self.assertIn(
-            "https://github.com/familiekilder/familiekilder-mcp/archive/refs/heads/main.zip",
-            ps1_text,
-        )
+        self.assertIn("https://github.com/$REPOSITORY/archive/$SOURCE_COMMIT.tar.gz", sh_text)
+        self.assertIn("https://github.com/$repository/archive/$sourceCommit.zip", ps1_text)
+        for text in (sh_text, ps1_text):
+            # A branch can change after the code was reviewed; a commit cannot.
+            self.assertNotIn("refs/heads", text)
         self.assertIn("-0p", ps1_text)
         self.assertNotIn("'-3'", ps1_text)
+
+    def test_both_scripts_install_the_same_pinned_source(self) -> None:
+        first, second = PIN_INSTALLER.read_pins().values()
+        self.assertEqual(first, second)
+        self.assertRegex(first["commit"], r"^([0-9a-f]{40})?$")
+        self.assertRegex(first["sha256"], r"^([0-9a-f]{64})?$")
+        self.assertEqual(bool(first["commit"]), bool(first["sha256"]))
+
+    def test_powershell_extraction_checks_the_same_listing(self) -> None:
+        # The extraction code in install.ps1 is Python, so it can be run here too.
+        ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
+        code = ps1_text.split("$extractCode = @'\n", 1)[1].split("\n'@", 1)[0]
+        good = {"pyproject.toml": FAKE_PYPROJECT, "scripts/setup.py": b"", "src/a.py": b"a = 1\n"}
+        changed = {**good, "src/a.py": b"a = 2\n"}
+        expected = PIN_INSTALLER.source_sha256(good)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            (base / "extract.py").write_text(code, encoding="utf-8")
+            for number, (files, checksum, works) in enumerate(
+                ((changed, expected, False), (good, expected, True), (changed, "none", True))
+            ):
+                with self.subTest(number=number):
+                    archive = base / f"{number}.zip"
+                    archive.write_bytes(
+                        _build_zip([(f"repo-x/{name}", data) for name, data in files.items()])
+                    )
+                    target = base / f"target-{number}"
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-I",
+                            str(base / "extract.py"),
+                            str(archive),
+                            str(base / f"root-{number}"),
+                            str(target),
+                            checksum,
+                        ],
+                        capture_output=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode == 0, works, result.stderr)
+                    self.assertEqual(target.exists(), works)
 
 
 @unittest.skipIf(os.name == "nt", "POSIX shell tests run on macOS and Linux")
@@ -182,6 +236,7 @@ class InstallShTests(unittest.TestCase):
         env["HOME"] = str(self.home_dir)
         env["XDG_DATA_HOME"] = str(self.home_dir / ".local" / "share")
         env.pop("FAMILIEKILDER_ARCHIVE_URL", None)
+        env.pop("FAMILIEKILDER_ARCHIVE_SHA256", None)
         env.pop("FAMILIEKILDER_PYTHON", None)
         env.pop("FAMILIEKILDER_REUSE_EXISTING", None)
         env.pop("FAKE_SETUP_EXIT", None)
@@ -561,6 +616,62 @@ class InstallShTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0)
 
+    def test_checksum_is_verified_before_anything_is_installed(self) -> None:
+        files = {
+            "pyproject.toml": FAKE_PYPROJECT,
+            "scripts/setup.py": FAKE_SETUP_PY.encode("utf-8"),
+        }
+        entries = [(f"familiekilder-mcp-main/{name}", data, 0o644) for name, data in files.items()]
+        changed = [entries[0], (entries[1][0], entries[1][1] + b"# changed\n", 0o644)]
+        payloads = {
+            "/changed.tar.gz": _build_tar_gz(changed),
+            "/extra.tar.gz": _build_tar_gz(
+                [*entries, ("familiekilder-mcp-main/src/extra.py", b"", 0o644)]
+            ),
+            "/duplicate.tar.gz": _build_tar_gz([*entries, entries[1]]),
+            "/good.tar.gz": _build_tar_gz(entries),
+        }
+        target = self.work_dir / "familiekilder-mcp"
+        with _ArchiveServer(payloads) as server:
+            for path in payloads:
+                with self.subTest(path=path):
+                    result = self._run_sh(
+                        env_extra={
+                            "FAMILIEKILDER_ARCHIVE_URL": server.url(path),
+                            "FAMILIEKILDER_ARCHIVE_SHA256": PIN_INSTALLER.source_sha256(files),
+                            "FAMILIEKILDER_PYTHON": sys.executable,
+                        }
+                    )
+                    self.assertNotIn("Advarsel", result.stderr)
+                    if path == "/good.tar.gz":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertTrue((target / "setup-called.json").is_file())
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertFalse(target.exists())
+
+    def test_script_without_a_pin_installs_nothing(self) -> None:
+        text = re.sub(
+            r'(?m)^(SOURCE_COMMIT|SOURCE_SHA256)="[^"]*"$',
+            r'\1=""',
+            INSTALL_SH.read_text(encoding="utf-8"),
+        )
+        env = {**os.environ, "HOME": str(self.home_dir), "FAMILIEKILDER_PYTHON": sys.executable}
+        env.pop("FAMILIEKILDER_ARCHIVE_URL", None)
+        env.pop("FAMILIEKILDER_ARCHIVE_SHA256", None)
+        result = subprocess.run(
+            [self.sh, "-c", text],
+            cwd=self.work_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ikke knyttet til en kontrollert versjon", result.stderr)
+        self.assertEqual(list(self.work_dir.iterdir()), [])
+
     def test_rejects_archive_with_path_traversal_or_symlink(self) -> None:
         bad_traversal = _build_tar_gz(
             [
@@ -618,6 +729,7 @@ class InstallPs1Tests(unittest.TestCase):
         env = dict(os.environ)
         env["LOCALAPPDATA"] = str(self.local_app_data)
         env.pop("FAMILIEKILDER_ARCHIVE_URL", None)
+        env.pop("FAMILIEKILDER_ARCHIVE_SHA256", None)
         env.pop("FAMILIEKILDER_PYTHON", None)
         env.pop("FAMILIEKILDER_REUSE_EXISTING", None)
         env.pop("FAKE_SETUP_EXIT", None)

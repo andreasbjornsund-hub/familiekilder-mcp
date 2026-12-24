@@ -2,6 +2,9 @@ include AGENTS.md
 include scripts/bootstrap-local-venv
 include scripts/test
 include scripts/setup
+include scripts/setup.py
+include scripts/pin-installer
+include requirements-build.in requirements.lock
 include scripts/parallel_tests.py
 include scripts/check-release
 include CHANGELOG.md

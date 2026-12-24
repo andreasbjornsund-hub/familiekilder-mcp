@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Tie pages/install.sh and pages/install.ps1 to one exact commit.
+
+    python3 scripts/pin-installer COMMIT                 write the pin
+    python3 scripts/pin-installer COMMIT --repository OWNER/NAME
+    python3 scripts/pin-installer --check                check the pin against Git
+
+An installer cannot hold the checksum of the commit it is part of. Commit the
+code first, then pin that commit and commit the two installers. The commit must
+be on GitHub before anyone can install it. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# File, and the pattern of each value: text before, value, text after.
+FIELDS = {
+    "pages/install.sh": {
+        "repository": r'(?m)^(REPOSITORY=")([^"\n]*)(")$',
+        "commit": r'(?m)^(SOURCE_COMMIT=")([^"\n]*)(")$',
+        "sha256": r'(?m)^(SOURCE_SHA256=")([^"\n]*)(")$',
+    },
+    "pages/install.ps1": {
+        "repository": r"(?m)^( *\$repository = ')([^'\n]*)(')$",
+        "commit": r"(?m)^( *\$sourceCommit = ')([^'\n]*)(')$",
+        "sha256": r"(?m)^( *\$sourceSha256 = ')([^'\n]*)(')$",
+    },
+}
+
+
+def source_sha256(files: dict[str, bytes]) -> str:
+    """The checksum the installers compute: every file's hash and name, sorted."""
+
+    listing = "".join(
+        f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)
+    )
+    return hashlib.sha256(listing.encode("utf-8")).hexdigest()
+
+
+def git(*arguments: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *arguments], check=True, stdout=subprocess.PIPE
+    ).stdout
+
+
+def commit_files(commit: str) -> dict[str, bytes]:
+    files = {}
+    # Converting line endings would give another checksum than GitHub's archive.
+    archive = git("-c", "core.autocrlf=false", "archive", "--format=tar", commit)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+        for member in source.getmembers():
+            if member.isfile():
+                files[member.name] = source.extractfile(member).read()
+            elif not member.isdir():
+                raise ValueError(f"Installasjonsskriptene godtar ikke denne filtypen: {member.name}")
+    return files
+
+
+def read_pins() -> dict[str, dict[str, str]]:
+    pins = {}
+    for name, patterns in FIELDS.items():
+        text = (ROOT / name).read_text(encoding="utf-8")
+        pins[name] = {}
+        for field, pattern in patterns.items():
+            found = re.findall(pattern, text)
+            if len(found) != 1:
+                raise ValueError(f"Fant ikke nøyaktig én verdi for {field} i {name}")
+            pins[name][field] = found[0][1]
+    return pins
+
+
+def write_pins(values: dict[str, str]) -> None:
+    read_pins()
+    for name, patterns in FIELDS.items():
+        path = ROOT / name
+        text = path.read_bytes().decode("utf-8")
+        for field, pattern in patterns.items():
+            if field in values:
+                text = re.sub(pattern, rf"\g<1>{values[field]}\g<3>", text)
+        path.write_bytes(text.encode("utf-8"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Knytt installasjonsskriptene til én commit.")
+    parser.add_argument("commit", nargs="?")
+    parser.add_argument("--repository", help="GitHub-repoet koden skal hentes fra (eier/navn)")
+    parser.add_argument("--check", action="store_true", help="bare kontroller verdiene som står der")
+    args = parser.parse_args()
+    if args.check == bool(args.commit):
+        parser.error("Oppgi enten en commit eller --check")
+    if args.repository and not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", args.repository):
+        parser.error("Repoet må skrives som eier/navn")
+    if args.check:
+        first, second = read_pins().values()
+        if first != second:
+            raise ValueError("install.sh og install.ps1 har ulike verdier")
+        if not re.fullmatch(r"[0-9a-f]{40}", first["commit"]):
+            raise ValueError("Installasjonsskriptene er ikke knyttet til en commit")
+        if source_sha256(commit_files(first["commit"])) != first["sha256"]:
+            raise ValueError("Kontrollsummen stemmer ikke med committen")
+        print(f"Riktig kontrollsum for {first['commit']} fra {first['repository']}.")
+        return 0
+    commit = git("rev-parse", "--verify", f"{args.commit}^{{commit}}").decode("ascii").strip()
+    values = {"commit": commit, "sha256": source_sha256(commit_files(commit))}
+    if args.repository:
+        values["repository"] = args.repository
+    write_pins(values)
+    print(f"Installasjonsskriptene henter nå {commit}.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"pin-installer: {error}") from None

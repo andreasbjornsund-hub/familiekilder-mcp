@@ -94,12 +94,12 @@ Slik er grensen mellom nettleseren, oppsettssiden og den lokale serveren satt:
   en kjørende veiviser for samme datamappe i stedet for å starte en ny.
 - **Installasjonsskript på GitHub Pages.** `install.sh` og `install.ps1`
   ligger på samme opprinnelse (`https://familiekilder.github.io`), kontrollerer
-  at Python 3.11+ finnes, laster ned kildekoden fra
-  `github.com/familiekilder/familiekilder-mcp` til `./familiekilder-mcp`,
+  at Python 3.11+ finnes, laster ned kildekoden til `./familiekilder-mcp`,
   avviser symbolske lenker og stier utenfor målmappen ved utpakking, og overlater
-  resten til `scripts/setup.py`. I lanseringskandidaten (`1.0.0rc3`) hentes
-  kildekoden fra `main`-grenen uten versjonstag eller SHA-256-kontroll; vil du
-  låse til en kontrollert commit eller unngå hentede skript, klon repoet selv,
+  resten til `scripts/setup.py`. Repoet, committen og en SHA-256-kontrollsum står
+  øverst i skriptene. Kontrollsummen dekker navn og innhold for alle filene og
+  kontrolleres før noe av koden kjøres. Den verner ikke mot at selve skriptet på
+  GitHub Pages byttes ut. Vil du unngå hentede skript, klon repoet selv,
   kontroller koden og kjør `python3 scripts/setup.py --local` (macOS/Linux)
   eller `py scripts\setup.py --local` (Windows). Skriptet lagrer en
   tilfeldig installasjons-ID i `.private/install-id` og i brukerens lokale
@@ -140,6 +140,9 @@ Slik er grensen mellom nettleseren, oppsettssiden og den lokale serveren satt:
   egen OS-sandkasse. LibreOffice kjøres i en engangsprofil med
   `MacroSecurityLevel=3`, deaktivert lenkeoppdatering og privat midlertidig
   mappe, men feil i selve dokumenttolkerne kjører under brukerkontoen din.
+  Pillow får bare åpne JPEG, PNG, GIF og WebP, uansett hva filen heter. Bilder
+  som trenger mer enn 100 MiB utpakket (et RGB-bilde på rundt 26 megapiksler), og
+  Word-tekst over 8 MiB utpakket, avvises før de fyller minnet.
 - **Dynamiske vedleggsverter (IST Home) og enhetsregistrering (Skolemelding).**
   IST Home laster ned vedlegg fra HTTPS-adresser i vedleggsmetadata uten fast
   vertsliste (bare offentlige IP-adresser etter DNS-kontroll, uten bearer-token
@@ -200,9 +203,9 @@ gjennom hele kildekoden lokalt uten å bruke GitHub Pages:
 
 En gjennomgang gjelder bare committen du har klonet — ikke senere endringer på
 `main` eller GitHub Pages. `--local` slår av GitHub Pages-tilgang og kjører fra
-din lokale kopi, men `scripts/setup.py` henter fortsatt direkte og transitive
-Python-avhengigheter fra PyPI (eller konfigurert pakkeindeks) uten
-SHA-256-hashlåsing i `1.0.0rc3`.
+din lokale kopi. `scripts/setup.py` henter Python-avhengighetene fra PyPI (eller
+konfigurert pakkeindeks), og bare pakkene i `requirements.lock` med riktig
+SHA-256. Bildet for egen vert bygges ennå uten slik låsing.
 
 Eksempelprompt for en lokal kodeagent:
 

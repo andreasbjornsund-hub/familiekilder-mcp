@@ -4,8 +4,8 @@
     Windows:          py scripts\\setup.py
 
 Does what scripts/setup does, without a shell: creates .private/venv with
-the direct dependencies pinned in pyproject.toml (transitive dependencies are
-not hash-locked), installs this folder in it and starts `familiekilder-mcp setup`
+exactly the packages in requirements.lock, each checked against its SHA-256,
+installs this folder in it and starts `familiekilder-mcp setup`
 with any arguments passed to this script (such as `--local`, `--no-open` or
 `--port`). By default `setup` uses the fixed local port and opens the public
 setup page in the browser. Standard library only, so any Python 3.11 or newer
@@ -24,6 +24,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 PRIVATE = PROJECT / ".private"
 VENV = PRIVATE / "venv"
+LOCK = PROJECT / "requirements.lock"
 RESTRICT_PRIVATE = """
 import sys
 from familiekilder.windows_acl import restrict
@@ -92,22 +93,16 @@ def main() -> int:
             fail("det lokale Python-miljøet kunne ikke opprettes")
     if not python.exists():
         fail("det lokale Python-miljøet er ufullstendig")
-    installed = subprocess.run(
-        [
-            str(python),
-            "-I",
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "--no-input",
-            "--editable",
-            str(PROJECT),
-        ],
-        check=False,
-    )
-    if installed.returncode != 0:
-        fail("familiekilder-mcp og de spesifiserte avhengighetene kunne ikke installeres")
+    if not LOCK.is_file():
+        fail("requirements.lock mangler. Hent hele prosjektet på nytt")
+    pip = [str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    # The lock also holds setuptools, so the second step downloads nothing.
+    for arguments in (
+        ["--require-hashes", "--requirement", str(LOCK)],
+        ["--no-deps", "--no-build-isolation", "--editable", str(PROJECT)],
+    ):
+        if subprocess.run([*pip, *arguments], check=False).returncode != 0:
+            fail("familiekilder-mcp og de låste avhengighetene kunne ikke installeres")
     checked = subprocess.run(
         [str(python), "-I", "-c", "import familiekilder.source_cli"],
         stdout=subprocess.DEVNULL,

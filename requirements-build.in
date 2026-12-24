@@ -1,0 +1,2 @@
+# Build tool for scripts/setup.py and scripts/bootstrap-local-venv, locked in requirements.lock.
+setuptools==84.2.1

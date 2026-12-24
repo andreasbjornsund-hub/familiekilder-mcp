@@ -2,6 +2,9 @@
 
 ## Ikke utgitt
 
+- Sikkerhet: Pillow er oppdatert til 13.0.0, som retter kjente sårbarheter i bildetolkingen. Bildevedlegg leses bare som JPEG, PNG, GIF eller WebP, uansett hva filen heter.
+- Sikkerhet: bilder og Word-tekst som ville fylt minnet, avvises før de pakkes ut. Grensen er rundt 26 megapiksler for et vanlig bilde.
+- Sikkerhet: installasjonsskriptene henter én bestemt commit og kontrollerer SHA-256 før noe kjøres. `scripts/setup.py` og `scripts/bootstrap-local-venv` installerer bare pakkene i `requirements.lock` ([utgivelse](docs/release.md#knytt-installasjonen-til-en-commit)).
 - Flyt: en kalenderhendelse som oppgir flere vedlegg (`attachmentCount`) enn de som kunne listes, merkes nå som ufullstendig i stedet for å se komplett ut ([Flyt](docs/flyt.md)).
 - Ny fast oppsettsside på `https://familiekilder.github.io/familiekilder-mcp/oppsett/` og fast lokal port `28417` for `familiekilder-mcp setup` (`--local` og `--port` for lokal reserve; se [Kom tilbake til oppsettet](docs/kom-i-gang.md#kom-tilbake-til-oppsettet)).
 - Veiviseren viser nå hvilke av Claude Desktop, Claude Code og ChatGPT / Codex som finnes på maskinen, med «Koble til» og «Koble fra» (inkludert støtte for Claude Code i `~/.claude.json`).

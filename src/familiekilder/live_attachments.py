@@ -12,6 +12,16 @@ MAX_PAGES = 100
 TIMEOUT = 60
 MAX_ARCHIVE_TEXT = 2 * 1024 * 1024
 TEXT_PAGE_SIZE = 16000
+# Pillow chooses a decoder from the content, not the file name. Only these are
+# needed; the many others have had memory-safety bugs and stay unreachable. A
+# multi-picture photo (MPO) is opened as JPEG and has no opener of its own.
+IMAGE_FORMATS = ("JPEG", "PNG", "GIF", "WEBP")
+IMAGE_SIZE = 1800
+# Decoded pixels in memory for one frame, with its RGB copy when one is needed.
+# 100 MiB holds a 24 megapixel photo.
+MAX_IMAGE_MEMORY = 100 * 1024 * 1024
+MAX_IMAGE_OUTPUT = 32 * 1024 * 1024
+MAX_IMAGE_SECONDS = 60
 # Rendered pages are durable cache data; changes to their contract need a new key.
 # 7: a multi-picture JPEG (MPO) is one page, its primary picture.
 LEGACY_RENDER_VERSION = 5
@@ -245,26 +255,63 @@ def _render_pdf_pages(document, work, started):
     return pages
 
 
+def _check_image_memory(img):
+    """Refuse a frame before its pixels are decoded; ``seek`` can change its size."""
+
+    pixels = img.width * img.height
+    # Pillow stores one byte per pixel for these modes and at least four for others.
+    needed = pixels * (1 if img.mode in {"1", "L", "P"} else 4)
+    if img.mode != "RGB":
+        needed += pixels * 4
+    if needed > MAX_IMAGE_MEMORY:
+        raise FamiliekilderError("Bildet har for mange piksler til å leses trygt")
+
+
+def _image_page(img):
+    # Not thumbnail(): on a JPEG it first asks the decoder for a scaled picture,
+    # a path that has had a heap overflow (CVE-2026-112403). An RGB picture is
+    # scaled directly, because a copy would double the memory.
+    picture = img if img.mode == "RGB" else img.convert("RGB")
+    scale = min(IMAGE_SIZE / picture.width, IMAGE_SIZE / picture.height)
+    if scale >= 1:
+        return picture
+    size = (max(1, round(picture.width * scale)), max(1, round(picture.height * scale)))
+    return picture.resize(size, reducing_gap=2.0)
+
+
 def _render_image_pages(source, work):
     from PIL import Image
 
     pages = []
-    with Image.open(source) as img:
-        frames = getattr(img, "n_frames", 1)
-        if img.format == "MPO":
-            # Phone cameras store an HDR gain map, depth map or preview as
-            # extra MPF pictures in an ordinary photo. Only the primary
-            # picture is the page; the rest are not separate pages.
-            frames = 1
-        if not 1 <= frames <= MAX_PAGES:
-            raise FamiliekilderError("Bildet har for mange animasjonsbilder")
-        for frame in range(frames):
-            img.seek(frame)
-            picture = img.convert("RGB")
-            picture.thumbnail((1800, 1800))
-            target = work / f"image-{frame + 1}.png"
-            picture.save(target)
-            pages.append({"page": frame + 1, "text": "", "image_path": str(target)})
+    written = 0
+    started = time.monotonic()
+    try:
+        with Image.open(source, formats=IMAGE_FORMATS) as img:
+            _check_image_memory(img)
+            frames = getattr(img, "n_frames", 1)
+            if img.format == "MPO":
+                # Phone cameras store an HDR gain map, depth map or preview as
+                # extra MPF pictures in an ordinary photo. Only the primary
+                # picture is the page; the rest are not separate pages.
+                frames = 1
+            if not 1 <= frames <= MAX_PAGES:
+                raise FamiliekilderError("Bildet har for mange animasjonsbilder")
+            for frame in range(frames):
+                if time.monotonic() - started > MAX_IMAGE_SECONDS:
+                    raise FamiliekilderError("Vedlegget overskred behandlingstiden")
+                img.seek(frame)
+                _check_image_memory(img)
+                target = work / f"image-{frame + 1}.png"
+                _image_page(img).save(target)
+                written += target.stat().st_size
+                if written > MAX_IMAGE_OUTPUT:
+                    raise FamiliekilderError("Bildet er for stort til å leses trygt")
+                pages.append({"page": frame + 1, "text": "", "image_path": str(target)})
+    except FamiliekilderError:
+        raise
+    except (OSError, SyntaxError, ValueError, EOFError, Image.DecompressionBombError):
+        # Decoder messages can quote untrusted content. Keep the error structural.
+        raise FamiliekilderError("Bildet kunne ikke leses") from None
     return pages
 
 
